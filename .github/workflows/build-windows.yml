@@ -55,7 +55,18 @@ jobs:
           name: NIFTY-Option-Scanner-windows
           path: dist/NIFTY-Option-Scanner.exe
 
+      # A tag can reach this workflow with the release already created: making
+      # a release in the GitHub web UI creates the tag, which fires this run,
+      # and `gh release create` then fails because the release exists, leaving
+      # it published with no executable attached. Uploading into the existing
+      # release is the fallback. bash, not the default PowerShell, so that `||`
+      # means the same thing here as it does anywhere else.
       - if: startsWith(github.ref, 'refs/tags/')
-        run: gh release create "${{ github.ref_name }}" "dist/NIFTY-Option-Scanner.exe" --generate-notes
+        shell: bash
+        run: |
+          gh release create "$TAG" "$ASSET" --generate-notes \
+            || gh release upload "$TAG" "$ASSET" --clobber
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          ASSET: dist/NIFTY-Option-Scanner.exe
