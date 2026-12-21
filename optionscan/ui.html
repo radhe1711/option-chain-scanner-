@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>NIFTY Structure Scanner</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#0e1116;--panel:#161b22;--line:#262d38;--txt:#d7dde5;--dim:#8b96a5;
+      --grn:#3fb950;--red:#f85149;--blu:#58a6ff;--amb:#d29922}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 -apple-system,Segoe UI,Roboto,sans-serif}
+h1{font-size:16px;margin:0;font-weight:600}
+.top{display:flex;align-items:center;gap:12px;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--panel)}
+.tag{font-size:11px;color:var(--dim);border:1px solid var(--line);border-radius:4px;padding:2px 7px}
+.wrap{display:flex;gap:16px;padding:16px;align-items:flex-start}
+.side{width:235px;flex:none;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px}
+.main{flex:1;min-width:0}
+label{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--dim);margin:14px 0 5px}
+.side label:first-of-type{margin-top:0}
+.seg{display:flex;gap:4px}
+.seg button{flex:1;padding:7px 4px;font-size:12px;background:#0d1117;color:var(--dim);
+  border:1px solid var(--line);border-radius:5px;cursor:pointer}
+.seg button.on{background:var(--blu);border-color:var(--blu);color:#06101f;font-weight:600}
+input,select{width:100%;padding:7px 9px;background:#0d1117;color:var(--txt);
+  border:1px solid var(--line);border-radius:5px;font:13px ui-monospace,Menlo,monospace}
+.run{width:100%;margin-top:18px;padding:10px;background:var(--grn);color:#04210b;border:0;
+  border-radius:6px;font-weight:700;font-size:14px;cursor:pointer}
+.run:disabled{opacity:.55;cursor:wait}
+.chk{display:flex;align-items:center;gap:7px;margin-top:14px;font-size:12px;color:var(--dim)}
+.chk input{width:auto}
+.meta{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:11px 14px;margin-bottom:14px;
+  font:12px ui-monospace,Menlo,monospace;color:var(--dim);display:flex;flex-wrap:wrap;gap:6px 20px}
+.meta b{color:var(--txt);font-weight:600}
+.warn{border-color:var(--amb);color:var(--amb)}
+.err{background:#2d1114;border:1px solid var(--red);color:#ffb4ae;padding:11px 14px;border-radius:8px;
+  font:12px ui-monospace,Menlo,monospace;white-space:pre-wrap;margin-bottom:14px}
+table{width:100%;border-collapse:collapse;font:12px ui-monospace,Menlo,monospace}
+th{text-align:right;color:var(--dim);font-weight:500;padding:7px 9px;border-bottom:1px solid var(--line);
+  font-size:11px;text-transform:uppercase;letter-spacing:.4px;white-space:nowrap}
+th:nth-child(1),th:nth-child(2){text-align:left}
+td{padding:7px 9px;border-bottom:1px solid #1b2129;text-align:right;white-space:nowrap}
+td:nth-child(1),td:nth-child(2){text-align:left}
+tbody tr{cursor:pointer}
+tbody tr:hover{background:#1b2129}
+tbody tr.on{background:#132033;box-shadow:inset 2px 0 0 var(--blu)}
+.pos{color:var(--grn)}.neg{color:var(--red)}
+.legs{color:var(--dim);font-size:11px;padding:0 9px 9px;border-bottom:1px solid #1b2129}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px;margin-bottom:14px}
+.hint{color:var(--dim);font-size:12px;padding:30px;text-align:center}
+</style></head><body>
+
+<div class="top"><h1>NIFTY Hedged Structure Scanner</h1>
+  <span class="tag">direction or range</span>
+  <span class="tag">defined risk only</span></div>
+
+<div class="wrap">
+<div class="side">
+  <label>My view is a</label>
+  <div class="seg" id="mode">
+    <button data-v="direction" class="on">Direction</button>
+    <button data-v="range">Range</button></div>
+
+  <div id="dirBox">
+    <label>Direction</label>
+    <div class="seg" id="dir">
+      <button data-v="bullish" class="on">Bullish</button>
+      <button data-v="bearish">Bearish</button>
+      <button data-v="neutral">Neutral</button></div>
+
+    <label>I want to</label>
+    <div class="seg" id="act">
+      <button data-v="sell" class="on">Sell options</button>
+      <button data-v="buy">Buy options</button></div>
+  </div>
+
+  <div id="rangeBox" style="display:none">
+    <label>NIFTY stays between</label>
+    <div style="display:flex;gap:6px">
+      <input id="rlo" type="number" step="50" placeholder="24800">
+      <input id="rhi" type="number" step="50" placeholder="25400"></div>
+    <div class="hint" style="padding:6px 0 0;font-size:12px">
+      Every template is searched. Only net-credit structures that stay
+      profitable across the whole band are kept.</div>
+  </div>
+
+  <label>Rank by</label>
+  <div class="seg" id="sort">
+    <button data-v="pop" class="on">Probability of profit</button>
+    <button data-v="ev">EV per margin</button></div>
+
+  <details id="credBox">
+    <summary>Dhan credentials <span id="credDot">·</span></summary>
+    <div class="hint" style="font-size:12px;padding:6px 0;text-align:left">
+      Saved to <code id="credPath">~/.optionscan/.env</code> on this machine at mode 0600.
+      Client id, PIN and TOTP secret together are full access to your trading
+      account. Values are never sent back to this page once saved.
+    </div>
+    <label>Client id</label><input id="cId" type="text" inputmode="numeric" autocomplete="off">
+    <label>PIN</label><input id="cPin" type="password" autocomplete="off">
+    <label>TOTP secret (base32)</label><input id="cTotp" type="password" autocomplete="off">
+    <label>Access token (optional, one-off)</label><input id="cTok" type="password" autocomplete="off">
+    <div style="display:flex;gap:6px;padding-top:8px">
+      <button id="credSave">Save</button><button id="credTest">Test</button></div>
+    <div id="credMsg" class="hint" style="font-size:12px;padding:6px 0;text-align:left"></div>
+  </details>
+
+  <label>Expiry</label><select id="expiry"><option>loading…</option></select>
+
+  <label>Measure</label>
+  <div class="seg" id="meas">
+    <button data-v="real_world" class="on">Real world</button>
+    <button data-v="risk_neutral">Risk neutral</button></div>
+
+  <div id="vrpBox"><label>Variance risk premium</label>
+    <input id="vrp" type="number" step="0.01" min="0" max="0.9" value="0.12"></div>
+
+  <label>Minimum POP</label><input id="minpop" type="number" step="0.05" min="0" max="1" value="0.60">
+  <label>Fills</label>
+  <div class="seg" id="fills">
+    <button data-v="touch" class="on">Touch</button>
+    <button data-v="mid">Mid</button></div>
+  <label>Show top</label><input id="top" type="number" min="1" max="50" value="10">
+
+  <label class="chk"><input type="checkbox" id="syn"> Dry run, no broker</label>
+  <button class="run" id="go">Run scan</button>
+</div>
+
+<div class="main">
+  <div id="err"></div><div id="meta"></div>
+  <div id="out"><div class="card hint">Set your view on the left and run a scan.</div></div>
+</div></div>
+
+<script>
+const $=s=>document.querySelector(s), pick={mode:'direction',dir:'bullish',act:'sell',
+  meas:'real_world',fills:'touch',sort:'pop'};
+for(const [id,key] of [['mode','mode'],['dir','dir'],['act','act'],['meas','meas'],
+                       ['fills','fills'],['sort','sort']])
+  $('#'+id).onclick=e=>{ if(e.target.tagName!=='BUTTON')return;
+    [...e.currentTarget.children].forEach(b=>b.classList.toggle('on',b===e.target));
+    pick[key]=e.target.dataset.v;
+    if(key==='meas') $('#vrpBox').style.display = pick.meas==='real_world'?'':'none';
+    if(key==='mode'){ $('#dirBox').style.display = pick.mode==='direction'?'':'none';
+                      $('#rangeBox').style.display = pick.mode==='range'?'':'none'; } };
+
+const CSRF='__CSRF__';
+const credHeaders={'Content-Type':'application/json','X-Optionscan-Token':CSRF};
+
+async function credStatus(){
+  try{
+    const r=await fetch('/api/credentials',{headers:{'X-Optionscan-Token':CSRF}});
+    const d=await r.json();
+    if(d.error){ $('#credDot').textContent='·'; return; }
+    $('#credPath').textContent=d.env_file;
+    const f=d.fields, have=f.DHAN_ACCESS_TOKEN||(f.DHAN_CLIENT_ID&&f.DHAN_PIN&&f.DHAN_TOTP_SECRET);
+    $('#credDot').textContent=have?'✓ set':'✗ not set';
+    $('#credDot').className=have?'pos':'neg';
+    // Only ever which fields exist, never what is in them.
+    $('#credMsg').textContent=Object.entries(f).filter(([,v])=>v).map(([k])=>k).join(', ')||'nothing stored yet';
+  }catch{}
+}
+credStatus();
+
+$('#credSave').onclick=async()=>{
+  const b=$('#credSave'); b.disabled=true; $('#credMsg').textContent='saving…';
+  try{
+    const r=await fetch('/api/credentials',{method:'POST',headers:credHeaders,
+      body:JSON.stringify({DHAN_CLIENT_ID:$('#cId').value,DHAN_PIN:$('#cPin').value,
+        DHAN_TOTP_SECRET:$('#cTotp').value,DHAN_ACCESS_TOKEN:$('#cTok').value})});
+    const d=await r.json();
+    if(d.error){ $('#credMsg').innerHTML=`<span class="neg">${d.error}</span>`; }
+    else { for(const id of ['#cPin','#cTotp','#cTok']) $(id).value='';   // do not keep secrets in the DOM
+           $('#credMsg').innerHTML=`<span class="pos">saved to ${d.saved}</span>`;
+           credStatus(); expiries(); }
+  }catch(e){ $('#credMsg').innerHTML=`<span class="neg">${e}</span>`; }
+  finally{ b.disabled=false; }
+};
+
+$('#credTest').onclick=async()=>{
+  const b=$('#credTest'); b.disabled=true; $('#credMsg').textContent='asking Dhan…';
+  try{
+    const r=await fetch('/api/credentials/test',{method:'POST',headers:credHeaders,body:'{}'});
+    const d=await r.json();
+    $('#credMsg').innerHTML=d.error?`<span class="neg">${d.error}</span>`
+      :`<span class="pos">ok: client ${d.client_id}, expiries ${d.expiries.join(', ')}</span>`;
+  }catch(e){ $('#credMsg').innerHTML=`<span class="neg">${e}</span>`; }
+  finally{ b.disabled=false; }
+};
+
+const inr=n=>(n<0?'-':'')+'₹'+Math.abs(Math.round(n)).toLocaleString('en-IN');
+const sgn=n=>`<span class="${n>=0?'pos':'neg'}">${inr(n)}</span>`;
+
+async function expiries(){
+  const s=$('#expiry');
+  try{ const r=await (await fetch('/api/expiries?synthetic='+$('#syn').checked)).json();
+    s.innerHTML=(r.expiries||[]).map(e=>`<option>${e}</option>`).join('')
+      || `<option>${r.error?'unavailable':'none'}</option>`;
+  }catch{ s.innerHTML='<option>unavailable</option>'; }
+}
+$('#syn').onchange=expiries; expiries();
+
+let DATA=null;
+$('#go').onclick=async()=>{
+  const b=$('#go'); b.disabled=true; b.textContent='Scanning…';
+  // Clear old results immediately. Leaving them up during a scan lets a stale
+  // table be read as the result of the inputs now showing on the left.
+  $('#err').innerHTML=''; $('#meta').innerHTML=''; DATA=null;
+  $('#out').innerHTML='<div class="card hint">Scanning the chain…</div>';
+  try{
+    const payload={mode:pick.mode,measure:pick.meas,fills:pick.fills,sort:pick.sort,
+      expiry:$('#expiry').value,vrp:+$('#vrp').value,min_pop:+$('#minpop').value,
+      top_n:+$('#top').value,synthetic:$('#syn').checked};
+    if(pick.mode==='range'){
+      const lo=$('#rlo').value, hi=$('#rhi').value;
+      if(!lo||!hi){ $('#err').innerHTML='<div class="err">Give both ends of the range.</div>';
+        $('#out').innerHTML=''; b.disabled=false; b.textContent='Run scan'; return; }
+      payload.range=lo+'-'+hi;
+    } else { payload.direction=pick.dir; payload.action=pick.act; }
+    const res=await fetch('/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(payload)});
+    const d=await res.json();
+    if(!res.ok||d.error){ $('#err').innerHTML=`<div class="err">${d.error||'scan failed'}</div>`;
+      $('#out').innerHTML=''; return; }
+    DATA=d; render(d);
+  }catch(e){ $('#err').innerHTML=`<div class="err">${e}</div>`; }
+  finally{ b.disabled=false; b.textContent='Run scan'; }
+};
+
+function render(d){
+  const m=d.meta, pc=n=>(n*100).toFixed(1)+'%';
+  const risky = m.mass_outside>0.02 || Math.abs(m.martingale_err)>2;
+  $('#meta').innerHTML=`<div class="meta ${risky?'warn':''}">
+    <span>expiry <b>${m.expiry}</b></span><span>spot <b>${m.spot.toFixed(2)}</b></span>
+    <span>forward <b>${m.forward.toFixed(2)}</b></span><span>ATM IV <b>${pc(m.atm_vol)}</b></span>
+    <span><b>${m.days.toFixed(1)}</b>d left</span><span>measure <b>${m.measure}</b>${m.measure==='real_world'?` (vrp ${pc(m.vrp)})`:''}</span>
+    <span><b>${m.candidates}</b> passed filters</span>
+    <span>ranked by <b>${m.sort==='pop'?'POP':'EV/margin'}</b></span>
+    ${m.range?`<span>band <b>${m.range[0].toLocaleString('en-IN')}-${m.range[1].toLocaleString('en-IN')}</b></span><span>the chain puts <b>${pc(m.p_range)}</b> on settling inside it</span>`:''}
+    <span>parity ${m.parity_resid.toFixed(2)}pt</span><span>martingale ${m.martingale_err.toFixed(3)}pt</span>
+    <span>smile ${m.smile_strikes} strikes (${m.dropped} dropped)</span>
+    <span>IV vs broker ${(m.iv_vs_broker*100).toFixed(2)}vp</span>
+    <span>mass beyond strikes ${pc(m.mass_outside)}</span></div>
+    ${m.measure==='risk_neutral'?`<div class="err">Risk-neutral mode is a diagnostic. Every fairly priced structure has an expected value of zero here, so this ranking is noise. Do not trade it.</div>`:''}
+    ${m.sort==='pop'?`<div class="err">Ranked by probability of profit. POP and payoff size are two ends of the same stick, so this ordering prefers the widest profit zone, which is also the smallest reward for the margin blocked. Compare it against EV per margin before trading. See README section 1.</div>`:''}`;
+
+  if(!d.rows.length){ $('#out').innerHTML=`<div class="card hint">Nothing passed the filters. Lower the minimum POP, or widen the search in config.yaml.</div>`; return; }
+
+  $('#out').innerHTML=`<div class="card" id="chart"></div><div class="card" style="padding:0">
+    <table><thead><tr><th>#</th><th>Structure</th><th>POP</th><th>EV</th><th>EV/margin</th>
+    <th>Max profit</th><th>Max loss</th><th>CVaR 5%</th><th>Margin</th><th>Delta</th><th>Theta/day</th><th>Costs</th></tr></thead>
+    <tbody>${d.rows.map(r=>`<tr data-i="${r.rank-1}">
+      <td>${r.rank}</td><td>${r.name.replace(/_/g,' ')}</td><td>${pc(r.pop)}</td>
+      <td>${sgn(r.ev)}</td><td class="${r.ev_per_margin>=0?'pos':'neg'}">${pc(r.ev_per_margin)}</td>
+      <td class="pos">${inr(r.max_profit)}</td><td class="neg">${inr(r.max_loss)}</td>
+      <td class="neg">${inr(r.cvar5)}</td><td>${inr(r.margin)}</td>
+      <td>${r.greeks.delta.toFixed(1)}</td><td>${Math.round(r.greeks.theta)}</td>
+      <td>${inr(r.entry_costs)}</td></tr>
+      <tr><td colspan="12" class="legs">${r.legs.map(l=>
+        `${l.qty>0?'+':''}${l.qty} × ${Math.round(l.strike)} ${l.right} @ ${l.fill.toFixed(2)}`).join('&nbsp;&nbsp;·&nbsp;&nbsp;')}
+        &nbsp;&nbsp;│&nbsp;&nbsp;breakeven ${r.breakevens.map(x=>Math.round(x).toLocaleString('en-IN')).join(' and ')||'none'}
+        &nbsp;&nbsp;│&nbsp;&nbsp;STT ${inr(r.stt)}</td></tr>`).join('')}</tbody></table></div>`;
+
+  $('#out').querySelectorAll('tbody tr[data-i]').forEach(tr=>tr.onclick=()=>select(+tr.dataset.i));
+  select(0);
+}
+
+function select(i){
+  $('#out').querySelectorAll('tbody tr[data-i]').forEach(t=>t.classList.toggle('on',+t.dataset.i===i));
+  chart(DATA.rows[i]);
+}
+
+function chart(r){
+  const g=DATA.grid, p=r.pnl, q=DATA.density, W=940,H=330,L=74,R=16,T=16,B1=214,T2=244,B2=300;
+  const x0=g[0], x1=g[g.length-1];
+  const lo=Math.min(0,...p), hi=Math.max(0,...p), pad=(hi-lo)*0.08||1;
+  const sx=v=>L+(v-x0)/(x1-x0)*(W-L-R);
+  const sy=v=>B1-(v-(lo-pad))/((hi+pad)-(lo-pad))*(B1-T);
+  const qm=Math.max(...q), sq=v=>B2-v/qm*(B2-T2);
+  const z=sy(0), line=g.map((v,i)=>`${sx(v)},${sy(p[i])}`).join(' ');
+  const area=`M${sx(x0)},${z} L${line.replace(/ /g,' L')} L${sx(x1)},${z} Z`;
+  const dens=`M${sx(x0)},${B2} L`+g.map((v,i)=>`${sx(v)},${sq(q[i])}`).join(' L')+` L${sx(x1)},${B2} Z`;
+  const ticks=[lo-pad,(lo+hi)/2,hi+pad].concat([0]).map(v=>
+    `<line x1="${L}" x2="${W-R}" y1="${sy(v)}" y2="${sy(v)}" stroke="${v===0?'#4a5563':'#1f2630'}"/>
+     <text x="${L-8}" y="${sy(v)+4}" fill="#8b96a5" font-size="10" text-anchor="end">${inr(v)}</text>`).join('');
+  const xt=[0,.25,.5,.75,1].map(f=>{const v=x0+(x1-x0)*f;
+    return `<text x="${sx(v)}" y="${B2+16}" fill="#8b96a5" font-size="10" text-anchor="middle">${Math.round(v).toLocaleString('en-IN')}</text>`;}).join('');
+  const be=r.breakevens.filter(b=>b>=x0&&b<=x1).map(b=>
+    `<line x1="${sx(b)}" x2="${sx(b)}" y1="${T}" y2="${B1}" stroke="#d29922" stroke-dasharray="3 3"/>`).join('');
+  $('#chart').innerHTML=`<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto">
+    <defs><clipPath id="up"><rect x="0" y="${T}" width="${W}" height="${Math.max(0,z-T)}"/></clipPath>
+    <clipPath id="dn"><rect x="0" y="${z}" width="${W}" height="${Math.max(0,B1-z)}"/></clipPath></defs>
+    ${ticks}${be}
+    <path d="${area}" fill="#3fb950" opacity=".2" clip-path="url(#up)"/>
+    <path d="${area}" fill="#f85149" opacity=".2" clip-path="url(#dn)"/>
+    <polyline points="${line}" fill="none" stroke="#3fb950" stroke-width="2"/>
+    <line x1="${sx(DATA.meta.forward)}" x2="${sx(DATA.meta.forward)}" y1="${T}" y2="${B2}" stroke="#58a6ff" stroke-dasharray="4 4"/>
+    <path d="${dens}" fill="#58a6ff" opacity=".18"/>
+    <text x="${L}" y="${T2-6}" fill="#8b96a5" font-size="10">probability of NIFTY settling here</text>
+    ${xt}
+    <text x="${sx(DATA.meta.forward)+5}" y="${T+11}" fill="#58a6ff" font-size="10">forward</text>
+  </svg>`;
+}
+</script></body></html>

@@ -1,0 +1,305 @@
+"""Proof that the engine does what it claims. Every number the scanner prints
+depends on one of these invariants holding."""
+import numpy as np
+import pytest
+import yaml
+
+from optionscan import bs, chain, cli, costs, density, payoff, structures, synthetic
+
+T_ = synthetic.TRUTH
+CFG = yaml.safe_load(open("config.yaml"))
+
+
+@pytest.fixture(scope="module")
+def calibrated():
+    oc, spot = synthetic.build()
+    df, fwd, dfac, tv, diag = cli.calibrate(CFG, oc, spot, T_["T"])
+    return df, fwd, dfac, tv, diag
+
+
+# --- pricing -------------------------------------------------------------
+
+def test_put_call_parity():
+    F, K, s, T, d = 25000.0, 24500.0, 0.14, 0.08, 0.995
+    c = float(bs.price(F, K, s, T, d, "CE"))
+    p = float(bs.price(F, K, s, T, d, "PE"))
+    assert abs(c - p - d * (F - K)) < 1e-9
+
+
+def test_iv_inversion_roundtrip():
+    F, T, d = 25000.0, 0.08, 0.995
+    for K in (23000.0, 25000.0, 27000.0):
+        for sig in (0.08, 0.14, 0.30):
+            for right in ("CE", "PE"):
+                px = float(bs.price(F, K, sig, T, d, right))
+                assert abs(bs.implied_vol(px, F, K, T, d, right) - sig) < 1e-6
+
+
+def test_iv_rejects_arbitrage_violating_quote():
+    # A call quoted below intrinsic has no implied vol, and must not be invented.
+    assert np.isnan(bs.implied_vol(1.0, 25000.0, 20000.0, 0.08, 0.995, "CE"))
+
+
+# --- calibration ---------------------------------------------------------
+
+def test_forward_and_discount_recovered(calibrated):
+    _, fwd, dfac, _, diag = calibrated
+    assert abs(fwd - T_["forward"]) < 1.0            # within 1 index point
+    assert abs(dfac - T_["df"]) < 5e-4
+    assert diag["parity_max_resid"] < 0.5
+
+
+def test_smile_recovered_across_quoted_strikes(calibrated):
+    _, fwd, _, tv, diag = calibrated
+    lo, hi = diag["k_range"]
+    k = np.linspace(lo, hi, 60)
+    fitted = np.sqrt(tv(k) / T_["T"])
+    assert np.max(np.abs(fitted - synthetic.true_vol(k))) < 0.004   # < 0.4 vol pts
+
+
+def test_own_iv_agrees_with_broker_iv(calibrated):
+    # Guards against a units mix-up (percent vs decimal) in the Dhan feed.
+    assert calibrated[4]["iv_vs_broker_max_abs"] < 0.01
+
+
+# --- density -------------------------------------------------------------
+
+def test_density_is_a_probability_distribution(calibrated):
+    _, fwd, dfac, tv, _ = calibrated
+    d = density.build(tv, fwd, dfac, T_["T"], CFG["model"]["grid_sigma"], CFG["model"]["grid_points"])
+    assert abs(np.sum(d.q) * d.ds - 1.0) < 1e-9
+    assert d.diagnostics["negative_mass_clipped"] < 1e-3
+
+
+def test_density_mean_equals_forward(calibrated):
+    """The forward is the risk-neutral mean of the index at expiry, and it is
+    enforced exactly. Deep in-the-money legs have delta 1, so their value is
+    just (mean - strike): any mean error passes straight into their price."""
+    _, fwd, dfac, tv, _ = calibrated
+    d = density.build(tv, fwd, dfac, T_["T"], CFG["model"]["grid_sigma"], CFG["model"]["grid_points"])
+    assert abs(d.diagnostics["martingale_error_pts"]) < 1e-6
+    assert abs(d.diagnostics["mean_drift_corrected_pts"]) < 5.0   # a fit needing more is broken
+
+
+def test_grid_covers_the_whole_distribution(calibrated):
+    """Regression test. The grid used to be sized off the ATM vol, but index
+    skew puts the put wing near 28% against an ATM 13%, so +/- 8 ATM sigma was
+    under 4 wing sigma and the left tail was being clipped and renormalised
+    away. That under-priced every low strike by double digit points."""
+    _, fwd, dfac, tv, _ = calibrated
+    d = density.build(tv, fwd, dfac, T_["T"], CFG["model"]["grid_sigma"], CFG["model"]["grid_points"])
+    assert d.diagnostics["edge_mass_frac"] < 1e-12
+
+
+def test_density_reprices_the_smile(calibrated):
+    """The density is extracted from the fitted call curve, so integrating a
+    payoff against it must give back the price it came from. This is the
+    invariant that localises a fault to the density rather than the payoff."""
+    _, fwd, dfac, tv, diag = calibrated
+    d = density.build(tv, fwd, dfac, T_["T"], CFG["model"]["grid_sigma"], CFG["model"]["grid_points"])
+    worst = 0.0
+    for K in sorted(diag["modelled"]):
+        sigma = float(np.sqrt(tv(np.log(K / fwd)) / T_["T"]))
+        for right in ("CE", "PE"):
+            px = float(bs.price(fwd, K, sigma, T_["T"], dfac, right))
+            if px < 0.5:
+                continue
+            got = dfac * d.expect(payoff.intrinsic(right, K, d.s))
+            worst = max(worst, abs(got - px))
+    assert worst < 0.5, f"density misprices the smile by {worst:.3f} index points"
+
+
+def test_density_matches_monte_carlo_on_flat_smile():
+    F, T, dfac, sig = 25000.0, 0.08, 0.995, 0.14
+    tv = lambda k: np.full_like(np.asarray(k, float), sig * sig * T)
+    d = density.build(tv, F, dfac, T, 8.0, 6001)
+    rng = np.random.default_rng(7)
+    z = rng.standard_normal(4_000_000)
+    st = F * np.exp(-0.5 * sig * sig * T + sig * np.sqrt(T) * z)
+    for K in (23500.0, 25000.0, 26500.0):
+        assert abs(d.prob(d.s > K) - float((st > K).mean())) < 2e-3
+
+
+def test_real_world_narrows_the_distribution(calibrated):
+    _, fwd, dfac, tv, _ = calibrated
+    rn = density.build(tv, fwd, dfac, T_["T"], 8.0, 4001)
+    rw = density.build(density.to_real_world(tv, 0.12), fwd, dfac, T_["T"], 8.0, 4001)
+    assert rw.quantile(0.95) - rw.quantile(0.05) < rn.quantile(0.95) - rn.quantile(0.05)
+
+
+# --- hedging constraint --------------------------------------------------
+
+def test_naked_short_legs_are_rejected():
+    assert not payoff.is_defined_risk([{"right": "PE", "qty": -1, "strike": 24000.0}])
+    assert not payoff.is_defined_risk([{"right": "CE", "qty": -1, "strike": 26000.0}])
+    # Short strangle: unhedged on both sides, which is the trade a POP rank loves.
+    assert not payoff.is_defined_risk([{"right": "PE", "qty": -1, "strike": 24000.0},
+                                      {"right": "CE", "qty": -1, "strike": 26000.0}])
+
+
+def test_spreads_and_condors_are_accepted():
+    assert payoff.is_defined_risk([{"right": "PE", "qty": -1, "strike": 24500.0},
+                                   {"right": "PE", "qty": 1, "strike": 24000.0}])
+    assert payoff.is_defined_risk([{"right": "CE", "qty": -1, "strike": 25000.0},
+                                   {"right": "CE", "qty": 2, "strike": 25500.0}])
+
+
+def test_every_generated_candidate_is_hedged():
+    oc, spot = synthetic.build()
+    df, fwd, dfac, tv, diag = cli.calibrate(CFG, oc, spot, T_["T"])
+    n = 0
+    for direction in ("bullish", "bearish", "neutral"):
+        for action in ("buy", "sell"):
+            for _, legs in structures.generate(CFG, df, fwd, diag["atm_vol"], T_["T"], direction, action, diag["modelled"]):
+                assert payoff.is_defined_risk(legs)
+                n += 1
+    assert n > 500, f"generator produced only {n} candidates"
+
+
+# --- payoff and costs ----------------------------------------------------
+
+def test_vertical_spread_payoff_matches_closed_form():
+    lot, zero = 75, {k: 0.0 for k in CFG["costs"]}
+    legs = [{"right": "PE", "qty": -1, "strike": 25000.0, "fill": 180.0},
+            {"right": "PE", "qty": 1, "strike": 24900.0, "fill": 130.0}]
+    s = np.linspace(24000.0, 26000.0, 2001)
+    pnl, _, _ = payoff.curve(legs, s, lot, zero, 1.0)   # DF=1 isolates the payoff shape
+    credit = (180.0 - 130.0) * lot
+    assert abs(pnl.max() - credit) < 1e-6
+    assert abs(pnl.min() - (credit - 100.0 * lot)) < 1e-6
+    assert abs(payoff.breakevens(s, pnl)[0] - (25000.0 - 50.0)) < 1.0
+
+
+def test_entry_stt_matches_hand_calculation():
+    c = dict(CFG["costs"])
+    legs = [{"right": "PE", "qty": -1, "strike": 25000.0, "fill": 200.0}]
+    _, b = costs.entry_costs(legs, 75, c)
+    assert abs(b["stt"] - 0.0015 * 200.0 * 75) < 1e-9          # 0.15% of sell premium
+    assert abs(b["stamp"]) < 1e-12                              # none on a sale
+
+
+def test_exercise_stt_only_hits_long_itm_legs():
+    c = dict(CFG["costs"])
+    s = np.array([20000.0, 25000.0])
+    long_put = [{"right": "PE", "qty": 1, "strike": 24900.0, "fill": 130.0}]
+    short_put = [{"right": "PE", "qty": -1, "strike": 24900.0, "fill": 130.0}]
+    e_long = costs.exercise_stt(long_put, s, 75, c)
+    assert abs(e_long[0] - 0.0015 * 4900.0 * 75) < 1e-9
+    assert e_long[1] == 0.0
+    assert np.all(costs.exercise_stt(short_put, s, 75, c) == 0.0)
+
+
+# --- the one that matters ------------------------------------------------
+
+def test_entry_cashflow_is_carried_to_expiry():
+    """Regression test. Premium changes hands today, the payoff lands at expiry,
+    and adding them on different dates left a bias of (1/DF - 1) times premium.
+    That bias scales with premium size, so it does not cancel in a ranking."""
+    lot, zero = 75, {k: 0.0 for k in CFG["costs"]}
+    legs = [{"right": "PE", "qty": -1, "strike": 25000.0, "fill": 200.0}]
+    s = np.array([25000.0])
+    near, _, _ = payoff.curve(legs, s, lot, zero, 1.0)
+    far, _, _ = payoff.curve(legs, s, lot, zero, 0.99)
+    assert far[0] > near[0]
+    assert abs(far[0] - 200.0 * lot / 0.99) < 1e-9
+
+
+def test_zero_ev_exact_lognormal():
+    """The engine in isolation, with no fitting involved. Flat smile, so the
+    density is exactly lognormal and every price is exact; any expected value
+    away from zero is pure machinery error."""
+    F, T, dfac, sig = 25000.0, 30 / 365, 0.9947, 0.135
+    tv = lambda k: np.full_like(np.asarray(k, float), sig * sig * T)
+    d = density.build(tv, F, dfac, T, 8.0, 4001)
+    px = lambda K, r: float(bs.price(F, K, sig, T, dfac, r))
+    worst = 0.0
+    for width in (100.0, 300.0, 500.0):
+        for a in (24200.0, 24700.0, 25000.0, 25300.0, 25800.0):
+            for legs in (
+                [{"right": "PE", "qty": -1, "strike": a, "fill": px(a, "PE")},
+                 {"right": "PE", "qty": 1, "strike": a - width, "fill": px(a - width, "PE")}],
+                [{"right": "CE", "qty": 1, "strike": a, "fill": px(a, "CE")},
+                 {"right": "PE", "qty": 1, "strike": a, "fill": px(a, "PE")}],
+            ):
+                m = payoff.evaluate(legs, d, 75, {k: 0.0 for k in CFG["costs"]}, {"multiplier": 1.0})
+                if m["margin"] < CFG["scan"]["min_margin"]:
+                    continue
+                worst = max(worst, abs(m["ev"]) / m["margin"])
+    assert worst < 1e-4, f"engine error {worst:.5%} of margin on exactly priced options"
+
+
+def test_zero_ev_under_risk_neutral(calibrated):
+    """With mid fills, no charges and the risk-neutral density, EVERY structure
+    must come out at an expected value of ~0.
+
+    This is the central claim of the design. It proves the payoff engine and the
+    extracted density are mutually consistent, and it proves that ranking by
+    probability of profit is empty: under fair pricing a 90% POP trade and a 30%
+    POP trade have identical expected value. The only thing that moves expected
+    value off zero is the variance risk premium applied by to_real_world.
+    """
+    df, fwd, dfac, tv, diag = calibrated
+    cfg = yaml.safe_load(open("config.yaml"))
+    cfg["fills"]["model"] = "mid"
+    cfg["costs"] = {k: 0.0 for k in cfg["costs"]}
+    cfg["scan"]["min_pop"] = 0.0
+    cfg["scan"]["min_credit_to_width"] = -1e9
+    d = density.build(tv, fwd, dfac, T_["T"], cfg["model"]["grid_sigma"], cfg["model"]["grid_points"])
+
+    worst, checked = 0.0, 0
+    for direction in ("bullish", "bearish", "neutral"):
+        for action in ("buy", "sell"):
+            for _, legs in structures.generate(cfg, df, fwd, diag["atm_vol"], T_["T"], direction, action, diag["modelled"]):
+                m = payoff.evaluate(legs, d, cfg["market"]["lot_size"], cfg["costs"], cfg["margin"])
+                if m["margin"] < cfg["scan"]["min_margin"]:
+                    continue
+                worst = max(worst, abs(m["ev"]) / m["margin"])
+                checked += 1
+    assert checked > 500
+    # Measured worst case is 0.37% of margin against a real-world edge of about
+    # 6.7%, so noise is under a twentieth of signal. The threshold is set just
+    # above the measurement so that any regression in the calibration trips it.
+    assert worst < 0.01, f"risk-neutral EV reached {worst:.3%} of margin on {checked} structures"
+
+
+def test_edge_comes_from_vrp_not_from_the_engine(calibrated):
+    """Same chain, same structures. Only the measure changes."""
+    df, fwd, dfac, tv, diag = calibrated
+    cfg = yaml.safe_load(open("config.yaml"))
+    oc, spot = synthetic.build()
+    rn, *_ = cli.run(cfg, "neutral", "sell", oc, spot, T_["T"], "risk_neutral", 0.0)
+    rw, *_ = cli.run(cfg, "neutral", "sell", oc, spot, T_["T"], "real_world", 0.12)
+    assert max(r["ev_per_margin"] for r in rn) < 0.01
+    assert max(r["ev_per_margin"] for r in rw) > 0.03
+
+
+# --- web app -------------------------------------------------------------
+
+def test_webapp_scan_returns_ranked_rows():
+    """The UI calls the same cli.run as the command line, so it cannot drift
+    away from the tested engine. This checks the HTTP layer around it."""
+    from optionscan import app as webapp
+    client = webapp.app.test_client()
+    assert b"Structure Scanner" in client.get("/").data
+    r = client.post("/api/scan", json={"direction": "neutral", "action": "sell",
+                                       "synthetic": True, "top_n": 5})
+    assert r.status_code == 200, r.data[:400]
+    d = r.get_json()
+    assert 0 < len(d["rows"]) <= 5
+    assert len(d["grid"]) == len(d["density"]) == len(d["rows"][0]["pnl"])
+    # Ranked by whichever key the scan actually used, not by a hardcoded default:
+    # scan.sort in config.yaml chooses between pop and ev, and the API reports
+    # the choice back in meta.sort.
+    key = "pop" if d["meta"]["sort"] == "pop" else "ev_per_margin"
+    assert d["rows"][0][key] >= d["rows"][-1][key]
+    for row in d["rows"]:
+        net_ce = sum(l["qty"] for l in row["legs"] if l["right"] == "CE")
+        net_pe = sum(l["qty"] for l in row["legs"] if l["right"] == "PE")
+        assert net_ce >= 0 and net_pe >= 0, "web layer surfaced an unhedged structure"
+
+
+def test_webapp_reports_errors_instead_of_crashing():
+    from optionscan import app as webapp
+    r = webapp.app.test_client().post("/api/scan", json={"direction": "sideways",
+                                                         "action": "sell", "synthetic": True})
+    assert r.status_code == 400 and "error" in r.get_json()

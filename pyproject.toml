@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "optionscan"
+version = "1.0.0"
+description = "NIFTY hedged option structure scanner: reads the Dhan chain, extracts the market's own expiry distribution, ranks every defined-risk structure."
+requires-python = ">=3.10"
+dependencies = [
+    "numpy", "scipy", "pandas", "pyyaml", "requests",
+    "matplotlib", "flask", "pyotp",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+optionscan = "optionscan.cli:main"
+optionscan-ui = "optionscan.app:main"
+optionscan-setup = "optionscan.setup_cmd:main"
+
+[tool.setuptools]
+packages = ["optionscan"]
+
+[tool.setuptools.package-data]
+optionscan = ["ui.html"]
