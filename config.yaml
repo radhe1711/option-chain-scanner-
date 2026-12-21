@@ -29,6 +29,16 @@ fills:
   model: touch              # touch = buy the ask, sell the bid (realistic)
                             # mid    = optimistic, overstates EV by half the spread
 
+# Largest move rather than final level: see optionscan/momentum.py. Sigma comes
+# from the chain's own ATM implied vol, and the implied-to-realised haircut is
+# model.vrp above, so there is one volatility premium in this program, not two.
+momentum:
+  gap_share: 0.70           # share of close-to-close variance that happens in
+                            # session. The rest is the overnight gap, which a
+                            # move measured from today's open cannot contain.
+                            # Calibrate alongside vrp; 0.65-0.75 is usual.
+  trading_days: 252         # rule of 16: sigma_day = atm_vol / sqrt(252)
+
 # NSE F&O statutory charges, verified 19 Dec 2026.
 # STT: Finance Act 2026, NSE/FATAX/73524 (31 Mar 2026), effective 1 Apr 2026.
 # Exchange charge incl IPFT: NSE/FA/73061 (27 Feb 2026), effective 1 Mar 2026.
@@ -59,6 +69,10 @@ scan:
                             # Real-world measure only; under risk_neutral every EV
                             # is zero by construction and the floor would empty
                             # the list. Set to -1e18 to see POP ranked unguarded.
+  auto_range_prob: 0.80     # --range auto asks the density for the band NIFTY
+                            # settles inside with this probability. Taken from
+                            # the fitted chain, not from VIX: it is the same
+                            # distribution the POP column is measured against.
   sort: pop                 # pop | ev. pop ranks by probability of profit, ties
                             # broken by EV per rupee of margin. ev ranks by EV per
                             # rupee of margin, which is what README section 1 argues for.

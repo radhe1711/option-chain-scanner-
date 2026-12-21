@@ -163,6 +163,68 @@ edge. Set it wrong and every number downstream is wrong. See section 4.
 
 ---
 
+## 1a. The largest move, which is not the expected move
+
+Every scan now prints this without being asked, for the rest of today and for
+the whole life of the expiry:
+
+```
+largest move, not final level  (375 min of session left, session sigma 0.71%, to expiry 3.41%)
+                  rest of today                   to expiry
+   chance        up     level      down        up     level      down
+  average      +142    25,142      -141      +689    25,689      -670
+      80%      +229    25,229      -227    +1,115    26,115    -1,068
+      95%      +348    25,348      -343    +1,726    26,726    -1,614
+```
+
+`optionscan --range auto`, or **From the chain** in the UI, takes the band off
+the fitted distribution instead of asking you to type one.
+
+**Why this is a separate number.** The density answers where NIFTY *finishes*.
+A short strike also cares whether it is *touched* on the way, and that is a
+different statistic: the running maximum of the path, not its endpoint. A 90%
+probability of profit says nothing about how often the position is under water
+first.
+
+For driftless Brownian motion the reflection principle maps every path that
+crosses level `m` and ends below it onto its mirror image ending above, so
+`P(max >= m) = 2 P(W_T >= m)`. From that:
+
+| Quantity | Value |
+|---|---|
+| p-th percentile of the maximum | `sigma * Phi^-1((1+p)/2)` |
+| mean maximum | `sigma * sqrt(2/pi)` ~ 0.798 sigma |
+| mean high minus low | `sigma * sqrt(8/pi)` ~ 1.596 sigma |
+| probability of touching `m` | `2 (1 - Phi(m/sigma))` |
+
+The mean maximum being **below** one sigma is the part that catches people out.
+A "1 sigma expected move" is a close-to-close figure; the typical largest
+excursion inside the period is smaller than it, while the 95th percentile of
+that same excursion is nearly **two** sigma. Three different questions, three
+different numbers. `tests/test_momentum.py` pins each against both the constant
+and a 40,000-path simulation, correcting the simulated maximum for discrete
+monitoring with the Broadie-Glasserman-Kou term so the test measures the
+formula and not the step size.
+
+**Where sigma comes from, and why not VIX.** India VIX is a constant-maturity
+variance swap rate built out of NIFTY option prices. The chain this scanner
+already holds is that same information at the actual expiry, one step closer to
+the source, with no extra API call and no second instrument to subscribe to. So
+`sigma_day = atm_vol / sqrt(252)` -- the rule of 16 -- using the ATM volatility
+the smile fit already produced. Two corrections follow, both variance
+arguments: `momentum.gap_share` removes the overnight gap, which a move
+measured from today's open cannot contain, and `model.vrp` is the
+implied-to-realised haircut. That is the **same** `vrp` the density uses, so
+there is one volatility premium in this program rather than two that can drift
+apart.
+
+**What it does not do.** It predicts size, never direction, and it assumes no
+trend and constant volatility. On policy days, results days and gap opens, real
+momentum goes past these bands. Range percentiles are not reported, only the
+mean range; see the `shortcut:` note at the top of `optionscan/momentum.py`.
+
+---
+
 ## 2. How it works
 
 | Step | What happens | Why it is done this way |
@@ -334,3 +396,8 @@ rather than crashing anything, and both of which have regression tests:
   the client throttles to it.
 - The scanner ranks. It does not place orders, size positions, or manage them.
 - The web UI is single-user and has no login. Keep it on localhost.
+- The largest-move table assumes the local clock is IST, which is the same
+  assumption `cli.year_fraction` already makes about expiry settlement at 15:30.
+  Run it on a machine set to IST or the session minutes will be wrong.
+- `momentum.gap_share` is a second thing to calibrate, alongside `model.vrp`.
+  0.70 is a reasonable NIFTY starting point, not a measurement of your data.

@@ -6,7 +6,7 @@ import sys
 import numpy as np
 import yaml
 
-from . import chain, density, dhan, payoff, settings, structures, synthetic
+from . import chain, density, dhan, momentum, payoff, settings, structures, synthetic
 
 
 def year_fraction(expiry, now=None):
@@ -68,6 +68,34 @@ def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=Non
         dens.prob(dens.s < df.strike.min()) + dens.prob(dens.s > df.strike.max()))
 
     lot, scan = cfg["market"]["lot_size"], cfg["scan"]
+
+    # The largest move, as opposed to the settling level the density gives.
+    # Defaults are inline because a config.yaml written by an older version of
+    # this program is still a valid one to run with.
+    mcfg = cfg.get("momentum") or {}
+    mins = momentum.minutes_left()
+    s_session = momentum.session_sigma(
+        atm_vol, vrp if measure == "real_world" else 0.0,
+        mcfg.get("gap_share", 0.70), mins,
+        trading_days=mcfg.get("trading_days", 252))
+    s_expiry = momentum.horizon_sigma(
+        atm_vol, vrp if measure == "real_world" else 0.0, T)
+    diag["momentum"] = {
+        "minutes_left": mins, "sigma_session": s_session, "sigma_expiry": s_expiry,
+        "session": momentum.levels(spot, s_session),
+        "expiry": momentum.levels(spot, s_expiry),
+        "session_range_pts": float(spot * (np.exp(momentum.mean_range(s_session) / 2)
+                                           - np.exp(-momentum.mean_range(s_session) / 2))),
+    }
+
+    # "auto" asks the fitted chain for the band instead of the user. It has to
+    # wait until the density exists, and it is read off the SETTLING
+    # distribution rather than the intraday maximum: range mode keeps
+    # structures profitable at expiry, which is where they are held to.
+    if target == "auto":
+        a = float(scan.get("auto_range_prob", 0.80))
+        target = (dens.quantile((1 - a) / 2), dens.quantile((1 + a) / 2))
+        diag["auto_range_prob"] = a
     if target is not None:
         direction = action = None
     sort = sort or scan.get("sort", "pop")
@@ -128,7 +156,8 @@ def main(argv=None):
                    help="your view; use this with --action, or use --range instead")
     p.add_argument("--action", choices=["buy", "sell"])
     p.add_argument("--range", dest="rng", metavar="LOW-HIGH",
-                   help="target band instead of a direction, e.g. 24800-25400. "
+                   help="target band instead of a direction, e.g. 24800-25400, or "
+                        "'auto' to take the band from the fitted chain itself. "
                         "Every template is searched and only structures profitable "
                         "across the whole band are kept.")
     p.add_argument("--sort", choices=["pop", "ev"],
@@ -144,7 +173,7 @@ def main(argv=None):
     if a.rng:
         if a.direction or a.action:
             p.error("--range replaces --direction/--action; give one or the other")
-        target = parse_range(a.rng)
+        target = "auto" if a.rng.strip().lower() == "auto" else parse_range(a.rng)
     else:
         if not (a.direction and a.action):
             p.error("give --direction with --action, or --range LOW-HIGH")
@@ -170,7 +199,10 @@ def main(argv=None):
 
     print(f"\n{cfg['market']['underlying']}  expiry {expiry}   spot {spot:.2f}   "
           f"forward {forward:.2f}   ATM IV {atm_vol*100:.2f}%   T {T*365:.2f}d")
+    target = diag["target"]          # "auto" is resolved to real bounds inside run
     view = f"range {target[0]:,.0f}-{target[1]:,.0f}" if target else f"{a.direction} {a.action}"
+    if target and a.rng.strip().lower() == "auto":
+        view += f" (auto, {diag['auto_range_prob']:.0%} of the chain's distribution)"
     print(f"view {view}   measure {measure}" + (f"   vrp {vrp:.0%}" if measure == 'real_world' else "")
           + f"   ranked by {diag['sort']}")
     if target:
@@ -182,6 +214,16 @@ def main(argv=None):
           f"broker-vs-own IV max {diag['iv_vs_broker_max_abs']*100:.2f} vol pts   "
           f"clipped neg mass {diag['negative_mass_clipped']:.2e}   "
           f"mass beyond quoted strikes {diag['mass_outside_quoted_strikes']:.2%}")
+
+    mo = diag["momentum"]
+    print(f"\nlargest move, not final level  ({mo['minutes_left']:.0f} min of session left, "
+          f"session sigma {mo['sigma_session']*100:.2f}%, to expiry {mo['sigma_expiry']*100:.2f}%)")
+    print(f"{'':>9} {'rest of today':^29} {'to expiry':^29}")
+    print(f"{'chance':>9} {'up':>9} {'level':>9} {'down':>9} {'up':>9} {'level':>9} {'down':>9}")
+    for (lab, u1, ul1, d1, _), (_, u2, ul2, d2, _) in zip(mo["session"], mo["expiry"]):
+        print(f"{lab:>9} {u1:>+9,.0f} {ul1:>9,.0f} {-d1:>+9,.0f}"
+              f" {u2:>+9,.0f} {ul2:>9,.0f} {-d2:>+9,.0f}")
+    print(f"mean high-low for the rest of today: {mo['session_range_pts']:,.0f} pts")
 
     if measure == "risk_neutral":
         print("\nNOTE: under the risk-neutral measure every fairly priced structure has EV ~ 0.\n"
