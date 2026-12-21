@@ -8,17 +8,6 @@ def intrinsic(right, strike, s):
     return np.maximum(s - strike, 0.0) if right == "CE" else np.maximum(strike - s, 0.0)
 
 
-def fill_price(row, right, qty, model):
-    """Realistic entry price. Buying lifts the ask, selling hits the bid."""
-    tag = "ce" if right == "CE" else "pe"
-    bid, ask, mid = row[f"{tag}_bid"], row[f"{tag}_ask"], row[f"{tag}_mid"]
-    if not np.isfinite(mid):
-        return np.nan
-    if model == "mid":
-        return float(mid)
-    return float(ask if qty > 0 else bid)
-
-
 def net_cashflow(legs, lot):
     """Positive for a net credit, negative for a net debit."""
     return float(-sum(lg["qty"] * lg["fill"] * lot for lg in legs))
@@ -152,3 +141,120 @@ def evaluate(legs, dens, lot, cost_cfg, margin_cfg, target=None, tails=True):
         "breakevens": breakevens(dens.s, pnl) if tails else [],
         "pnl_curve": pnl,
     }
+
+
+def _pnl_at(x, K, coef, rights, carried):
+    """Net P&L at settlement prices `x`, shape (candidates, points)."""
+    y = np.repeat(carried[:, None], x.shape[1], axis=1)
+    for j, right in enumerate(rights):
+        d = x - K[:, j:j + 1]
+        if right == "PE":
+            np.negative(d, out=d)
+        np.maximum(d, 0.0, out=d)
+        y += coef[j] * d
+    return y
+
+
+def _extreme_points(p, grid, lo, hi):
+    """Grid indices that can hold the extremes of a piecewise-linear payoff.
+
+    `p` holds, per candidate, the grid index where each kink starts. Inside one
+    linear piece the extremes of a straight line over a set of points are its two
+    end points, so the min and max over the whole window are among the grid
+    points bracketing a kink, plus the window's own ends -- a dozen points
+    instead of four thousand.
+    """
+    return grid[np.concatenate([np.clip(p, lo, hi), np.clip(p - 1, lo, hi)], axis=1)]
+
+
+def screen(block, dens, lot, cost_cfg, margin_cfg, target=None):
+    """Ranking metrics for one template's candidates, as arrays.
+
+    Same numbers as `evaluate`, computed without ever building a payoff curve.
+    The payoff is piecewise linear in the settlement price with a kink only at
+    the structure's own strikes, so the integrals come out of the density's
+    cumulative moments and the extremes out of the few grid points that bracket
+    each kink. The probability of profit is read off the exact break-even
+    points rather than by counting grid cells.
+
+    `evaluate` is still what produces the curve, CVaR and break-evens for the
+    handful of rows actually shown; this is the filter the whole search runs
+    through.
+    """
+    legs, K, P = block["legs"], block["strike"], block["fill"]
+    qty = np.array([lg["qty"] for lg in legs], float)
+    rights = [lg["right"] for lg in legs]
+    n, L = K.shape
+    s, cm = dens.s, dens._cum()[0]
+
+    # One coefficient per leg folds the payoff and the exercise STT on a long
+    # leg together: both are proportional to the same intrinsic value.
+    coef = lot * qty * np.where(qty > 0, 1.0 - cost_cfg["stt_exercise_intrinsic"], 1.0)
+
+    buy = qty > 0
+    turn = P * lot * np.abs(qty)
+    exch_sebi = (cost_cfg["exchange_txn"] + cost_cfg["sebi_turnover"]) * turn.sum(1)
+    brok = cost_cfg["brokerage_per_order"] * L
+    entry = (cost_cfg["stt_sell_premium"] * turn[:, ~buy].sum(1)
+             + cost_cfg["stamp_duty_buy"] * turn[:, buy].sum(1)
+             + exch_sebi + brok
+             + cost_cfg["gst"] * (brok + exch_sebi))
+    credit = -(P * (qty * lot)).sum(1)
+    carried = (credit - entry) / dens.df
+
+    ev = carried * cm[-1]
+    for j, right in enumerate(rights):
+        ev = ev + coef[j] * dens.intrinsic_mean(right, K[:, j])
+
+    # Kinks, in order, with the grid's own ends as the outer bounds.
+    X = np.empty((n, L + 2))
+    X[:, 0] = s[0]
+    X[:, 1:L + 1] = np.sort(np.clip(K, s[0], s[-1]), axis=1)
+    X[:, L + 1] = s[-1]
+    Y = _pnl_at(X, K, coef, rights, carried)
+    p = np.searchsorted(s, X, side="left")
+    p[:, L + 1] = s.size                     # the last piece owns the last point
+
+    # Probability of profit: each piece is a straight line, so its profitable
+    # part runs from a break-even point to the piece's end. The pieces partition
+    # the grid, so their masses just add.
+    pop = np.zeros(n)
+    for i in range(L + 1):
+        y0, y1, lo, hi = Y[:, i], Y[:, i + 1], p[:, i], p[:, i + 1]
+        pos0, pos1 = y0 > 0, y1 > 0
+        den = y1 - y0
+        root = X[:, i] - y0 * (X[:, i + 1] - X[:, i]) / np.where(den == 0.0, 1.0, den)
+        a = np.where(pos1 & ~pos0, np.searchsorted(s, root, side="right"), lo)
+        b = np.where(pos0 & ~pos1, np.searchsorted(s, root, side="left"), hi)
+        a = np.where(~pos0 & ~pos1, b, a)                        # nothing profitable here
+        pop += cm[np.clip(b, lo, hi)] - cm[np.clip(a, lo, hi)]
+
+    # Worst and best case are read over a 1-in-10,000 range rather than over the
+    # whole grid, for the reason given in `evaluate`.
+    wlo = int(np.searchsorted(s, dens.quantile(1e-4), "left"))
+    whi = int(np.searchsorted(s, dens.quantile(1.0 - 1e-4), "right")) - 1
+    Yw = _pnl_at(_extreme_points(p, s, wlo, whi), K, coef, rights, carried)
+    max_loss, max_profit = Yw.min(1), Yw.max(1)
+    margin = np.abs(max_loss) * margin_cfg["multiplier"]
+    span = credit + np.abs(max_loss)
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out = {
+            "pop": pop, "ev": ev, "max_profit": max_profit, "max_loss": max_loss,
+            "margin": margin, "net_cashflow": credit, "entry_costs": entry,
+            "ev_per_margin": np.where(margin > 0, ev / margin, np.nan),
+            "credit_to_width": np.where(span > 0, credit / span, np.nan),
+        }
+    if target is not None:
+        t_lo, t_hi = float(target[0]), float(target[1])
+        blo = int(np.searchsorted(s, t_lo, "left"))
+        bhi = int(np.searchsorted(s, t_hi, "right")) - 1
+        # A band narrower than the grid step selects nothing; fall back to the
+        # nearest grid point, as `evaluate` does.
+        if bhi < blo:
+            blo = bhi = int(np.argmin(np.abs(s - 0.5 * (t_lo + t_hi))))
+        worst = _pnl_at(_extreme_points(p, s, blo, bhi), K, coef, rights, carried).min(1)
+        out["p_in_range"] = float(cm[bhi + 1] - cm[blo])
+        out["min_pnl_in_range"] = worst
+        out["covers_range"] = worst > 0
+    return out

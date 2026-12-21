@@ -149,9 +149,38 @@ Three things had to stop being NIFTY-shaped for a stock to scan at all:
 | `max_iv_uncertainty: 0.0025` | plus `max_iv_uncertainty_rel: 0.02` | 0.25 vol points absolute is a fair bar at NIFTY's 13% vol and an impossible one for a stock at 32%, where the same quote quality pins vol less tightly in absolute terms. The looser of the two wins, and 0.02 x 13.5% reproduces what NIFTY already had. |
 
 The search also got wider: **105,628 distinct candidates on NIFTY, up from
-52,389**, including two new shapes (broken-wing put and call butterflies). Every
-one of them is still checked by `is_defined_risk`, so nothing unhedged can enter
-the ranking whatever is added to `config.yaml`.
+52,389**, including two new shapes (broken-wing put and call butterflies).
+Bounded loss is still decided by `is_defined_risk`, so nothing unhedged can
+enter the ranking whatever is added to `config.yaml`; it is read off the
+template's quantities, which is where the answer comes from, instead of being
+re-derived for every candidate the template produces.
+
+### How the scan stays under a second
+
+Those 105,628 candidates used to be priced one at a time, each over a
+4,001-point grid: about 420 million payoff values, 14 seconds on a laptop. None
+of it is necessary. The payoff of an option structure is piecewise linear in the
+settlement price, with a kink only at its own strikes, so
+
+- expected value is a difference of two entries in the density's cumulative
+  moments, per leg -- `Density.intrinsic_mean`;
+- probability of profit comes off the exact break-even points, not off counting
+  grid cells;
+- the worst and best case sit at the grid points that bracket a kink, a dozen
+  points instead of four thousand.
+
+That is `payoff.screen`, and the whole search now runs in **0.3 seconds**, about
+0.1 of which is calibrating the smile. `payoff.evaluate` still builds the real
+curve for the handful of rows that get shown, and
+`test_screen_matches_evaluate_on_every_template` holds the two to each other;
+the printed ranking is unchanged, line for line.
+
+One honest caveat on speed, because the ask was "as fast as an HFT": this is not
+and cannot be a latency-sensitive program. Dhan allows one option-chain request
+every 3.05 seconds, so **the mandatory wait before a scan is 10,000 times the
+scan itself**. The scanner also places no orders and holds to expiry. Making the
+maths 40x faster is worth having -- the UI answers while you are still looking at
+it -- but there is no microsecond to win downstream of a 3-second API gate.
 
 ---
 

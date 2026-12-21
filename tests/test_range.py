@@ -67,8 +67,15 @@ def test_no_negative_expected_value_survives(ranked):
 
 
 def test_pop_ranking_is_descending(ranked):
-    pops = [r["pop"] for r in ranked]
+    """Descending at the precision the ranking uses. Below that, POP is the
+    output of a numerical integral and structures tied there are ordered by
+    expected value per rupee of margin instead -- see cli.SORTS."""
+    pops = [round(r["pop"], 9) for r in ranked]
     assert pops == sorted(pops, reverse=True)
+    evm = [r["ev_per_margin"] for r in ranked]
+    for i in range(len(pops) - 1):
+        if pops[i] == pops[i + 1]:
+            assert evm[i] >= evm[i + 1], (ranked[i]["name"], pops[i])
 
 
 def test_band_probability_is_the_same_for_every_row(ranked):

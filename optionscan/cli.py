@@ -62,7 +62,11 @@ def calibrate(cfg, oc, spot, T):
 SORTS = {
     # Equal probability is broken by expected value per rupee of margin, so a
     # tie between two structures with the same POP does not resolve arbitrarily.
-    "pop": lambda r: (r["pop"], r["ev_per_margin"]),
+    # POP is rounded first, at a precision far below anything the output shows:
+    # it comes out of a numerical integral, so two structures that are genuinely
+    # tied can still differ in the last bit of a float, and leaving that in the
+    # key hands the top spot to rounding error instead of to the better edge.
+    "pop": lambda r: (round(r["pop"], 9), r["ev_per_margin"]),
     "ev": lambda r: (r["ev_per_margin"],),
 }
 
@@ -147,16 +151,16 @@ def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=Non
     if sort not in SORTS:
         raise ValueError(f"sort must be one of {', '.join(SORTS)}")
     rows = []
-    for name, legs in structures.generate(cfg, df, forward, atm_vol, T, direction, action,
-                                          diag["modelled"], strike_window=target):
-        m = payoff.evaluate(legs, dens, lot, cfg["costs"], cfg["margin"], target=target,
-                            tails=False)
-        if m["margin"] < scan["min_margin"]:
-            continue
-        if m["pop"] < scan["min_pop"]:
-            continue
-        if m["net_cashflow"] > 0 and m["credit_to_width"] < scan["min_credit_to_width"]:
-            continue
+    keys = ("pop", "ev", "ev_per_margin", "max_profit", "max_loss", "margin",
+            "net_cashflow", "credit_to_width", "entry_costs")
+    if target is not None:
+        keys += ("min_pnl_in_range",)
+    for blk in structures.blocks(cfg, df, forward, atm_vol, T, direction, action,
+                                 diag["modelled"], strike_window=target):
+        m = payoff.screen(blk, dens, lot, cfg["costs"], cfg["margin"], target=target)
+        keep = (m["margin"] >= scan["min_margin"]) & (m["pop"] >= scan["min_pop"])
+        keep &= ~((m["net_cashflow"] > 0)
+                  & (m["credit_to_width"] < scan["min_credit_to_width"]))
         # Ranking by POP alone selects whichever structure has the widest profit
         # zone, and the widest zone is bought by giving up reward. On a fairly
         # priced chain that trade has an expected value at or below zero, so the
@@ -168,8 +172,8 @@ def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=Non
         # measure EV is zero for every fairly priced structure BY CONSTRUCTION,
         # so the floor would empty the list rather than filter it, and would
         # destroy the one diagnostic that proves the engine adds no phantom edge.
-        if measure == "real_world" and m["ev"] < scan.get("min_ev", 0.0):
-            continue
+        if measure == "real_world":
+            keep &= m["ev"] >= scan.get("min_ev", 0.0)
         if target is not None:
             # A range view is a time-decay trade, so the position must be a net
             # credit. Without this, ranking a range by POP returns a deep
@@ -178,18 +182,28 @@ def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=Non
             # a few hundred rupees against tens of thousands of margin and a
             # NEGATIVE expected value. min_credit_to_width cannot catch it,
             # because that filter only looks at positions taken for a credit.
-            if scan.get("require_credit_in_range", True) and m["net_cashflow"] <= 0:
-                continue
-            if scan.get("require_range_cover", True) and not m["covers_range"]:
-                continue
-        m["name"], m["legs"] = name, legs
-        m["greeks"] = payoff.net_greeks(legs, forward, tv, T, df_factor, lot)
-        rows.append(m)
+            if scan.get("require_credit_in_range", True):
+                keep &= m["net_cashflow"] > 0
+            if scan.get("require_range_cover", True):
+                keep &= m["covers_range"]
+        specs, strike, fill = blk["legs"], blk["strike"], blk["fill"]
+        for i in np.flatnonzero(keep):
+            row = {k: float(m[k][i]) for k in keys}
+            row["name"] = blk["name"]
+            row["legs"] = [{"right": sp["right"], "qty": int(sp["qty"]),
+                            "strike": float(k), "fill": float(f)}
+                           for sp, k, f in zip(specs, strike[i], fill[i])]
+            if target is not None:
+                row["p_in_range"] = m["p_in_range"]
+                row["covers_range"] = bool(m["covers_range"][i])
+            rows.append(row)
     rows.sort(key=SORTS[sort], reverse=True)
-    # Now fill in CVaR and the breakevens, for the rows that will be shown.
+    # The curve, CVaR, break-evens, cost split and greeks are reported, never
+    # filtered on, so they are built only for the rows that will be shown.
     for m in rows[: int(scan.get("top_n", 10))]:
         m.update(payoff.evaluate(m["legs"], dens, lot, cfg["costs"], cfg["margin"],
                                  target=target, tails=True))
+        m["greeks"] = payoff.net_greeks(m["legs"], forward, tv, T, df_factor, lot)
     diag["sort"] = sort
     diag["target"] = target
     return rows, forward, atm_vol, diag, dens
@@ -238,7 +252,9 @@ def main(argv=None):
     cfg = yaml.safe_load(settings.config_path(a.config).read_text(encoding="utf-8"))
     measure = a.measure or cfg["model"]["measure"]
     vrp = cfg["model"]["vrp"] if a.vrp is None else a.vrp
-    top = a.top or cfg["scan"]["top_n"]
+    # --top asks for more rows than config does, and the reported-only fields are
+    # built for top_n rows, so the request has to reach the scan itself.
+    top = cfg["scan"]["top_n"] = a.top or cfg["scan"]["top_n"]
 
     inst = instruments.resolve(a.instrument, cfg)
     # The lot size decides every rupee in the output, so it comes from the
