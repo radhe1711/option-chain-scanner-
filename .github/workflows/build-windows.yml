@@ -8,6 +8,11 @@ name: Build Windows app
 on:
   push:
     tags: ["v*"]
+  # Also on pull requests, so the Windows build and the test suite are proven
+  # on Windows before a tag is ever pushed. The release step below is guarded
+  # on the ref being a tag, so a pull request builds and publishes nothing.
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
