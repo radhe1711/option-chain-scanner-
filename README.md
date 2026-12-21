@@ -14,9 +14,9 @@ Every suggestion is defined-risk. No naked legs are ever produced.
    your browser goes to the scanner by itself.
 3. Tick **Dry run, no broker** and press Scan. That works straight away, on a
    generated chain, with no credentials and no account.
-4. For the live chain, open the credentials pane and enter your Dhan client id,
-   PIN and TOTP secret. They are written to `~/.optionscan/.env` on your own
-   machine, at mode 0600, and are sent nowhere but Dhan.
+4. For the live chain, press **Dhan** in the top bar and enter your client id
+   and today's access token. **Your credentials are never written to your computer.** What you type lives in the
+   program's memory and is gone when you close it.
 
 Windows SmartScreen flags any unsigned executable. **More info -> Run anyway.**
 Nothing is hidden: the build runs on a GitHub Windows runner from
@@ -43,7 +43,7 @@ folder, which is what makes a desktop shortcut possible.
 
 | Command | What it does |
 |---|---|
-| `optionscan-setup` | Writes your Dhan credentials to `~/.optionscan/.env` at mode 0600 and copies `config.yaml` beside them. Run once. |
+| `optionscan-setup` | For an unattended server run only: writes credentials to `~/.optionscan/.env` at mode 0600 and copies `config.yaml` beside them. The UI needs none of this and writes nothing. |
 | `optionscan-setup --check` | Tests the stored credentials against Dhan and fetches an expiry list. Writes nothing. |
 | `optionscan-ui` | The web UI. `--open` launches a browser, `--port` moves it. |
 | `optionscan` | The command-line scanner. |
@@ -366,13 +366,26 @@ Setup, once:
    IP change only once every seven days, so point it at your Hetzner box, not
    your laptop.
 
-**Easiest route: the dashboard.** Open the UI and expand **Dhan credentials**
-in the left pane. Enter the client id, PIN and TOTP secret, press **Save**, then
-**Test**. They are written to `~/.optionscan/.env`, picked up by the running
-process without a restart, and never sent back to the page afterwards; the pane
-only ever reports which fields exist. Saving also deletes any cached access
-token, because a token issued to the previous client id would otherwise be
-reused for up to 24 hours.
+**Easiest route: paste the daily token.** Press **Dhan** in the top bar, enter
+your client id and today's access token from web.dhan.co, press **Use these**.
+Dhan requires both on every request. The PIN and TOTP secret are optional: they
+let the app fetch a token itself instead of you pasting one.
+
+**Credentials are never written to your computer.** They live in the running
+process and nowhere else; closing the program forgets them. A pasted token used
+to be saved to `~/.optionscan/.env`, where it took priority over everything else
+and kept being sent after Dhan had expired it. **Forget** clears
+everything held and deletes `~/.optionscan/.env` and `~/.dhan/token.json` if an
+older version left them behind.
+
+When Dhan refuses a login, the scanner drops that token, offers the credentials
+panel straight from the error, and shows Dhan's own reply. Read it: an expired
+token, a wrong client id and a missing Data API subscription all come back as a
+refusal, and only the first is fixed by a new token.
+
+Values are never sent back to the page; the panel only ever reports which fields
+are held. Entering a new client id also drops any token derived from the
+previous one.
 
 Three things protect that pane, and all three matter because this app has no
 login. It refuses any credentials request unless the server is bound to
@@ -382,12 +395,13 @@ browser will send cross-origin POSTs to `127.0.0.1` quite happily, and the
 same-origin policy is what stops a foreign page reading the token. And the PIN,
 secret and token fields are cleared from the page as soon as a save succeeds.
 
-On Windows the 0600 mode is a no-op; NTFS inheritance applies instead, so the
-file is readable by anything running as you. That is the same exposure as an
-environment variable, and the IP whitelist in step 4 is what limits the damage.
+`optionscan-setup` still writes `~/.optionscan/.env` for an unattended or
+scheduled run on a server, where there is no one to paste a token into a browser.
+It is the one path that touches the disk, it is opt-in, and the UI never uses it.
+On Windows the 0600 mode it applies is a no-op — NTFS inheritance applies
+instead, so the file is readable by anything running as you. Prefer the paste.
 
-`optionscan-setup` does the same thing from a terminal. Or set these by hand and
-never touch them again:
+Or set these by hand and never touch them again:
 
 ```bash
 export DHAN_CLIENT_ID=1000000001        # numeric client id
@@ -396,12 +410,11 @@ export DHAN_TOTP_SECRET=JBSWY3DP...     # the base32 secret from step 2
 ```
 
 `optionscan/auth.py` generates the TOTP code locally with `pyotp`, calls
-`POST auth.dhan.co/app/generateAccessToken`, and caches the token in
-`~/.dhan/token.json` at mode 0600. It refreshes only when under 30 minutes
-remain, so a daily scan refreshes once a day by itself.
+`POST auth.dhan.co/app/generateAccessToken`, and holds the token **in memory**
+for the life of the process. It refreshes when under 30 minutes remain.
 
-For a one-off run you can skip all of it and export `DHAN_ACCESS_TOKEN` with a
-token pasted from the web portal. That takes priority over the TOTP path.
+`DHAN_ACCESS_TOKEN` takes priority over the TOTP path, which is exactly what
+the paste box sets.
 
 **You do not need an API Key or a Redirect URL for this.** The API key is for
 Dhan's browser OAuth flow, which this software does not use. If you generate one

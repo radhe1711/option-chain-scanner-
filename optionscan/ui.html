@@ -2,390 +2,719 @@
 <html lang="en"><head><meta charset="utf-8"><title>NIFTY Structure Scanner</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-:root{--bg:#0e1116;--panel:#161b22;--line:#262d38;--txt:#d7dde5;--dim:#8b96a5;
-      --grn:#3fb950;--red:#f85149;--blu:#58a6ff;--amb:#d29922}
+/* Palette: the validated dark set. Profit/loss is a DIVERGING pair, and it is
+   blue/red rather than the usual green/red because green/red is the one pair a
+   red-green colourblind reader cannot separate -- measured CVD deltaE 2.2
+   against a floor of 8, where blue/red scores 20.7. Sign is also carried by the
+   zero line, the +/- in every figure and the word in every label, so colour is
+   never the only channel. */
+:root{
+  --plane:#0b0b0b; --surface:#191919; --raised:#222; --sunk:#111;
+  --ink:#efefef; --dim:#9c9c9c; --faint:#6e6e6e;
+  --grid:#303030; --axis:#474747; --hair:rgba(255,255,255,.10);
+  --profit:#338ced; --loss:#eb6263;
+  --good:#0aac23; --warn:#fbb315; --crit:#dc3c3d;
+  --r:10px; --r-sm:6px;
+  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 -apple-system,Segoe UI,Roboto,sans-serif}
-h1{font-size:16px;margin:0;font-weight:600}
-.top{display:flex;align-items:center;gap:12px;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--panel)}
-.tag{font-size:11px;color:var(--dim);border:1px solid var(--line);border-radius:4px;padding:2px 7px}
-.wrap{display:flex;gap:16px;padding:16px;align-items:flex-start}
-.side{width:235px;flex:none;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px}
-.main{flex:1;min-width:0}
-label{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:var(--dim);margin:14px 0 5px}
-.side label:first-of-type{margin-top:0}
-.seg{display:flex;gap:4px}
-.seg button{flex:1;padding:7px 4px;font-size:12px;background:#0d1117;color:var(--dim);
-  border:1px solid var(--line);border-radius:5px;cursor:pointer}
-.seg button.on{background:var(--blu);border-color:var(--blu);color:#06101f;font-weight:600}
-input,select{width:100%;padding:7px 9px;background:#0d1117;color:var(--txt);
-  border:1px solid var(--line);border-radius:5px;font:13px ui-monospace,Menlo,monospace}
-.run{width:100%;margin-top:18px;padding:10px;background:var(--grn);color:#04210b;border:0;
-  border-radius:6px;font-weight:700;font-size:14px;cursor:pointer}
-.run:disabled{opacity:.55;cursor:wait}
-.chk{display:flex;align-items:center;gap:7px;margin-top:14px;font-size:12px;color:var(--dim)}
-.chk input{width:auto}
-.meta{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:11px 14px;margin-bottom:14px;
-  font:12px ui-monospace,Menlo,monospace;color:var(--dim);display:flex;flex-wrap:wrap;gap:6px 20px}
-.meta b{color:var(--txt);font-weight:600}
-.warn{border-color:var(--amb);color:var(--amb)}
-.err{background:#2d1114;border:1px solid var(--red);color:#ffb4ae;padding:11px 14px;border-radius:8px;
-  font:12px ui-monospace,Menlo,monospace;white-space:pre-wrap;margin-bottom:14px}
-table{width:100%;border-collapse:collapse;font:12px ui-monospace,Menlo,monospace}
-th{text-align:right;color:var(--dim);font-weight:500;padding:7px 9px;border-bottom:1px solid var(--line);
-  font-size:11px;text-transform:uppercase;letter-spacing:.4px;white-space:nowrap}
-th:nth-child(1),th:nth-child(2){text-align:left}
-td{padding:7px 9px;border-bottom:1px solid #1b2129;text-align:right;white-space:nowrap}
-td:nth-child(1),td:nth-child(2){text-align:left}
-tbody tr{cursor:pointer}
-tbody tr:hover{background:#1b2129}
-tbody tr.on{background:#132033;box-shadow:inset 2px 0 0 var(--blu)}
-.pos{color:var(--grn)}.neg{color:var(--red)}
-.legs{color:var(--dim);font-size:11px;padding:0 9px 9px;border-bottom:1px solid #1b2129}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px;margin-bottom:14px}
-.hint{color:var(--dim);font-size:12px;padding:30px;text-align:center}
+html,body{height:100%}
+body{margin:0;background:var(--plane);color:var(--ink);
+  font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  -webkit-font-smoothing:antialiased}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums;font-feature-settings:"tnum"}
+:focus-visible{outline:2px solid var(--profit);outline-offset:2px;border-radius:4px}
+button,input,select{font:inherit;color:inherit}
+h1{font-size:15px;margin:0;font-weight:650;letter-spacing:-.01em}
+h2{font-size:13px;margin:0;font-weight:600;color:var(--dim);
+  text-transform:uppercase;letter-spacing:.07em}
+
+/* ---- top bar ------------------------------------------------------------ */
+.bar{position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:14px;
+  flex-wrap:wrap;padding:10px 18px;background:var(--surface);
+  border-bottom:1px solid var(--hair)}
+.brand{display:flex;align-items:center;gap:9px;margin-right:4px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--profit);flex:none}
+.bar .grow{flex:1}
+.quote{display:flex;align-items:baseline;gap:7px}
+.quote .k{font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em}
+.quote .v{font-size:17px;font-weight:650}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:999px;
+  border:1px solid var(--hair);background:var(--sunk);color:var(--dim);font-size:12px;
+  cursor:pointer}
+.chip:hover{background:var(--raised);color:var(--ink)}
+.chip .led{width:7px;height:7px;border-radius:50%;background:var(--faint);flex:none}
+.chip.ok .led{background:var(--good)} .chip.bad .led{background:var(--crit)}
+.chip.ok{color:var(--ink)} .chip.bad{color:#ffb9b9;border-color:rgba(220,60,61,.5)}
+
+/* ---- shell -------------------------------------------------------------- */
+.shell{display:grid;grid-template-columns:272px minmax(0,1fr);gap:16px;
+  padding:16px;align-items:start;max-width:1680px;margin:0 auto}
+@media (max-width:980px){.shell{grid-template-columns:minmax(0,1fr)}}
+.rail{position:sticky;top:62px;background:var(--surface);border:1px solid var(--hair);
+  border-radius:var(--r);padding:16px}
+@media (max-width:980px){.rail{position:static}}
+.card{background:var(--surface);border:1px solid var(--hair);border-radius:var(--r);
+  margin-bottom:16px;overflow:hidden}
+.card>header{display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:13px 16px;border-bottom:1px solid var(--hair)}
+.card .pad{padding:16px}
+
+/* ---- form --------------------------------------------------------------- */
+label,.lbl{display:block;font-size:11px;font-weight:600;text-transform:uppercase;
+  letter-spacing:.07em;color:var(--dim);margin:18px 0 6px}
+.rail>*:first-child{margin-top:0}
+.seg{display:flex;gap:4px;background:var(--sunk);padding:3px;border-radius:8px}
+.seg button{flex:1;padding:7px 6px;font-size:12.5px;background:transparent;color:var(--dim);
+  border:0;border-radius:var(--r-sm);cursor:pointer;white-space:nowrap}
+.seg button:hover{color:var(--ink)}
+.seg button[aria-checked="true"]{background:var(--raised);color:var(--ink);
+  font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.4)}
+input,select{width:100%;padding:8px 10px;background:var(--sunk);color:var(--ink);
+  border:1px solid var(--hair);border-radius:var(--r-sm);font-size:13.5px}
+input[type=number],input[inputmode=numeric]{font-family:var(--mono)}
+input::placeholder{color:var(--faint)}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.run{width:100%;margin-top:20px;padding:11px;background:var(--profit);color:#06182c;
+  border:0;border-radius:8px;font-weight:700;font-size:14.5px;cursor:pointer}
+.run:hover{filter:brightness(1.08)}
+.run[disabled]{opacity:.5;cursor:progress}
+.check{display:flex;align-items:center;gap:8px;margin-top:16px;font-size:13px;color:var(--dim);
+  text-transform:none;letter-spacing:0;font-weight:400}
+.check input{width:auto;margin:0}
+.note{color:var(--dim);font-size:12.5px;line-height:1.5;margin-top:7px}
+details.adv{margin-top:18px;border-top:1px solid var(--hair);padding-top:12px}
+details.adv>summary{cursor:pointer;font-size:11px;font-weight:600;text-transform:uppercase;
+  letter-spacing:.07em;color:var(--dim);list-style:none}
+details.adv>summary::before{content:"▸ ";font-size:10px}
+details.adv[open]>summary::before{content:"▾ "}
+.btn{padding:8px 13px;background:var(--raised);border:1px solid var(--hair);
+  border-radius:var(--r-sm);font-size:13px;cursor:pointer;white-space:nowrap}
+.btn:hover{background:#2b2b2b}
+.btn.primary{background:var(--profit);color:#06182c;border-color:transparent;font-weight:650}
+.btn.danger{color:#ffb9b9;border-color:rgba(220,60,61,.45)}
+
+/* ---- callouts ----------------------------------------------------------- */
+.callout{display:flex;gap:11px;padding:13px 15px;border-radius:var(--r);margin-bottom:16px;
+  font-size:13.5px;line-height:1.55;border:1px solid}
+.callout .ic{flex:none;font-weight:700;font-size:13px;line-height:1.5}
+.callout.warn{background:rgba(251,179,21,.08);border-color:rgba(251,179,21,.35);color:#f5d998}
+.callout.warn .ic{color:var(--warn)}
+.callout.crit{background:rgba(220,60,61,.09);border-color:rgba(220,60,61,.45);color:#ffc2c2}
+.callout.crit .ic{color:var(--crit)}
+.callout b{color:var(--ink)}
+.callout .mono{font-family:var(--mono);font-size:12.5px;white-space:pre-wrap;word-break:break-word}
+
+/* ---- facts strip -------------------------------------------------------- */
+.facts{display:flex;flex-wrap:wrap;gap:2px 0;overflow-x:auto}
+.fact{padding:11px 16px;border-right:1px solid var(--hair);min-width:104px}
+.fact .k{font-size:10.5px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em}
+.fact .v{font-size:15px;font-weight:600;margin-top:2px}
+
+/* ---- tables ------------------------------------------------------------- */
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse}
+.scroll table{min-width:720px}
+th{text-align:right;color:var(--dim);font-weight:600;padding:9px 12px;font-size:10.5px;
+  text-transform:uppercase;letter-spacing:.06em;white-space:nowrap;
+  border-bottom:1px solid var(--hair);background:var(--sunk)}
+td{padding:10px 12px;text-align:right;white-space:nowrap;font-size:13.5px;
+  border-bottom:1px solid rgba(255,255,255,.055)}
+th.l,td.l{text-align:left}
+tbody tr.pick{cursor:pointer}
+tbody tr.pick:hover{background:#1f1f1f}
+tbody tr.pick[aria-selected="true"]{background:#16243a;box-shadow:inset 3px 0 0 var(--profit)}
+.up{color:var(--profit)} .down{color:var(--loss)}
+.nm{font-weight:600;text-transform:capitalize}
+.legs{padding:0 12px 11px;font-family:var(--mono);font-size:12px;color:var(--dim);
+  text-align:left;border-bottom:1px solid rgba(255,255,255,.055);white-space:normal}
+.legs b{color:var(--ink);font-weight:600}
+
+/* ---- chart -------------------------------------------------------------- */
+.plot{position:relative}
+.plot svg{display:block;width:100%;height:auto}
+.tip{position:absolute;pointer-events:none;opacity:0;transition:opacity .08s;
+  background:#2a2a2a;border:1px solid var(--hair);border-radius:8px;padding:9px 11px;
+  font-size:12.5px;box-shadow:0 8px 24px rgba(0,0,0,.55);min-width:168px;z-index:5}
+.tip .h{font-family:var(--mono);font-weight:650;margin-bottom:5px}
+.tip .r{display:flex;justify-content:space-between;gap:16px;color:var(--dim)}
+.tip .r b{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.empty{padding:52px 24px;text-align:center;color:var(--dim);font-size:13.5px}
+.empty .big{display:block;font-size:15px;color:var(--ink);margin-bottom:6px;font-weight:600}
+
+/* ---- dialog ------------------------------------------------------------- */
+dialog{border:1px solid var(--hair);border-radius:14px;background:var(--surface);
+  color:var(--ink);padding:0;width:min(460px,calc(100vw - 32px));
+  box-shadow:0 24px 70px rgba(0,0,0,.7)}
+dialog::backdrop{background:rgba(0,0,0,.6)}
+dialog header{display:flex;align-items:center;justify-content:space-between;
+  padding:15px 18px;border-bottom:1px solid var(--hair)}
+dialog .pad{padding:18px}
+dialog footer{display:flex;gap:9px;padding:14px 18px;border-top:1px solid var(--hair);
+  background:var(--sunk);flex-wrap:wrap}
+.x{background:0;border:0;color:var(--dim);font-size:20px;line-height:1;cursor:pointer;padding:2px 6px}
+.x:hover{color:var(--ink)}
+.band{background:var(--sunk);border:1px solid var(--hair);border-radius:var(--r-sm);
+  padding:11px 13px;font-size:12.5px;color:var(--dim);line-height:1.55}
+.sep{display:flex;align-items:center;gap:10px;margin:20px 0 4px;color:var(--faint);font-size:11px;
+  text-transform:uppercase;letter-spacing:.08em}
+.sep::before,.sep::after{content:"";flex:1;height:1px;background:var(--hair)}
+.msg{font-size:12.5px;margin-top:11px;min-height:18px;line-height:1.5}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 </style></head><body>
 
-<div class="top"><h1>Hedged Structure Scanner</h1>
-  <span class="tag">indices and stocks</span>
-  <span class="tag">direction or range</span>
-  <span class="tag">defined risk only</span></div>
+<div class="bar">
+  <div class="brand"><span class="dot"></span><h1>Option Structure Scanner</h1></div>
 
-<div class="wrap">
-<div class="side">
-  <label>Scan an</label>
-  <div class="seg" id="kind">
-    <button data-v="index" class="on">Index</button>
-    <button data-v="stock">Stock</button></div>
+  <div class="seg" id="kind" role="radiogroup" aria-label="Instrument type" style="width:150px">
+    <button role="radio" aria-checked="true" data-v="index">Index</button>
+    <button role="radio" aria-checked="false" data-v="stock">Stock</button></div>
 
-  <div id="idxBox">
-    <label>Index</label>
-    <select id="idxPick"><option>NIFTY</option></select>
-  </div>
-  <div id="stkBox" style="display:none">
-    <label>Stock symbol</label>
+  <div id="idxBox" style="width:150px">
+    <label class="sr" for="idxPick">Index</label>
+    <select id="idxPick"><option>NIFTY</option></select></div>
+  <div id="stkBox" style="width:160px;display:none">
+    <label class="sr" for="stkPick">Stock symbol</label>
     <input id="stkPick" type="text" list="stkList" autocomplete="off"
            placeholder="RELIANCE" spellcheck="false">
-    <datalist id="stkList"></datalist>
-    <div class="hint" style="padding:6px 0 0;font-size:12px;text-align:left">
-      Any of the 218 NSE F&amp;O stocks, by symbol. Lot size and strike step come
-      from Dhan's instrument master, not from a constant.</div>
-  </div>
+    <datalist id="stkList"></datalist></div>
 
-  <label>My view is a</label>
-  <div class="seg" id="mode">
-    <button data-v="direction" class="on">Direction</button>
-    <button data-v="range">Range</button></div>
+  <div style="width:168px">
+    <label class="sr" for="expiry">Expiry</label>
+    <select id="expiry"><option>loading…</option></select></div>
+
+  <div class="grow"></div>
+  <div class="quote"><span class="k">Spot</span><span class="v num" id="qSpot">—</span></div>
+  <div class="quote"><span class="k">ATM IV</span><span class="v num" id="qIv">—</span></div>
+  <button class="chip" id="credChip" aria-haspopup="dialog">
+    <span class="led"></span><span id="credChipText">Dhan: checking…</span></button>
+</div>
+
+<div class="shell">
+<form class="rail" id="rail" onsubmit="return false">
+  <div class="lbl">My view is a</div>
+  <div class="seg" id="mode" role="radiogroup" aria-label="View type">
+    <button role="radio" aria-checked="true" data-v="direction">Direction</button>
+    <button role="radio" aria-checked="false" data-v="range">Range</button></div>
 
   <div id="dirBox">
-    <label>Direction</label>
-    <div class="seg" id="dir">
-      <button data-v="bullish" class="on">Bullish</button>
-      <button data-v="bearish">Bearish</button>
-      <button data-v="neutral">Neutral</button></div>
-
-    <label>I want to</label>
-    <div class="seg" id="act">
-      <button data-v="sell" class="on">Sell options</button>
-      <button data-v="buy">Buy options</button></div>
+    <div class="lbl">Direction</div>
+    <div class="seg" id="dir" role="radiogroup" aria-label="Direction">
+      <button role="radio" aria-checked="true" data-v="bullish">Bullish</button>
+      <button role="radio" aria-checked="false" data-v="bearish">Bearish</button>
+      <button role="radio" aria-checked="false" data-v="neutral">Neutral</button></div>
+    <div class="lbl">I want to</div>
+    <div class="seg" id="act" role="radiogroup" aria-label="Buy or sell">
+      <button role="radio" aria-checked="true" data-v="sell">Sell options</button>
+      <button role="radio" aria-checked="false" data-v="buy">Buy options</button></div>
   </div>
 
   <div id="rangeBox" style="display:none">
-    <label>Where does the band come from</label>
-    <div class="seg" id="rsrc">
-      <button data-v="auto" class="on">From the chain</button>
-      <button data-v="manual">I'll type it</button></div>
-
+    <div class="lbl">Where the band comes from</div>
+    <div class="seg" id="rsrc" role="radiogroup" aria-label="Band source">
+      <button role="radio" aria-checked="true" data-v="auto">From the chain</button>
+      <button role="radio" aria-checked="false" data-v="manual">I'll type it</button></div>
     <div id="rmanual" style="display:none">
-      <label>NIFTY stays between</label>
-      <div style="display:flex;gap:6px">
-        <input id="rlo" type="number" step="50" placeholder="24800">
-        <input id="rhi" type="number" step="50" placeholder="25400"></div>
+      <div class="lbl">It stays between</div>
+      <div class="row2"><input id="rlo" type="number" step="50" placeholder="24800"
+        aria-label="Band low"><input id="rhi" type="number" step="50" placeholder="25400"
+        aria-label="Band high"></div>
     </div>
-    <div class="hint" style="padding:6px 0 0;font-size:12px">
-      Every template is searched. Only net-credit structures that stay
-      profitable across the whole band are kept. <b>From the chain</b> reads the
-      band off the same fitted distribution the POP column is measured against,
-      so no number has to be guessed.</div>
+    <p class="note">Every template is searched. Only net-credit structures that stay
+      profitable across the <em>whole</em> band are kept. <b>From the chain</b> reads the
+      band off the same distribution the POP column is measured against, so no number
+      has to be guessed.</p>
   </div>
 
-  <label>Rank by</label>
-  <div class="seg" id="sort">
-    <button data-v="pop" class="on">Probability of profit</button>
-    <button data-v="ev">EV per margin</button></div>
+  <div class="lbl">Rank by</div>
+  <div class="seg" id="sort" role="radiogroup" aria-label="Ranking">
+    <button role="radio" aria-checked="true" data-v="pop">Probability</button>
+    <button role="radio" aria-checked="false" data-v="ev">EV / margin</button></div>
 
-  <details id="credBox">
-    <summary>Dhan credentials <span id="credDot">·</span></summary>
-    <div class="hint" style="font-size:12px;padding:6px 0;text-align:left">
-      Saved to <code id="credPath">~/.optionscan/.env</code> on this machine at mode 0600.
-      Client id, PIN and TOTP secret together are full access to your trading
-      account. Values are never sent back to this page once saved.
-    </div>
-    <label>Client id</label><input id="cId" type="text" inputmode="numeric" autocomplete="off">
-    <label>PIN</label><input id="cPin" type="password" autocomplete="off">
-    <label>TOTP secret (base32)</label><input id="cTotp" type="password" autocomplete="off">
-    <label>Access token (optional, one-off)</label><input id="cTok" type="password" autocomplete="off">
-    <div style="display:flex;gap:6px;padding-top:8px">
-      <button id="credSave">Save</button><button id="credTest">Test</button></div>
-    <div id="credMsg" class="hint" style="font-size:12px;padding:6px 0;text-align:left"></div>
+  <details class="adv">
+    <summary>Model and filters</summary>
+    <div class="lbl">Measure</div>
+    <div class="seg" id="meas" role="radiogroup" aria-label="Measure">
+      <button role="radio" aria-checked="true" data-v="real_world">Real world</button>
+      <button role="radio" aria-checked="false" data-v="risk_neutral">Risk neutral</button></div>
+    <div id="vrpBox"><label for="vrp">Variance risk premium</label>
+      <input id="vrp" type="number" step="0.01" min="0" max="0.9" value="0.12"></div>
+    <label for="minpop">Minimum probability of profit</label>
+    <input id="minpop" type="number" step="0.05" min="0" max="1" value="0.60">
+    <div class="lbl">Fills</div>
+    <div class="seg" id="fills" role="radiogroup" aria-label="Fill model">
+      <button role="radio" aria-checked="true" data-v="touch">Touch</button>
+      <button role="radio" aria-checked="false" data-v="mid">Mid</button></div>
+    <label for="top">Show top</label>
+    <input id="top" type="number" min="1" max="50" value="10">
   </details>
 
-  <label>Expiry</label><select id="expiry"><option>loading…</option></select>
-
-  <label>Measure</label>
-  <div class="seg" id="meas">
-    <button data-v="real_world" class="on">Real world</button>
-    <button data-v="risk_neutral">Risk neutral</button></div>
-
-  <div id="vrpBox"><label>Variance risk premium</label>
-    <input id="vrp" type="number" step="0.01" min="0" max="0.9" value="0.12"></div>
-
-  <label>Minimum POP</label><input id="minpop" type="number" step="0.05" min="0" max="1" value="0.60">
-  <label>Fills</label>
-  <div class="seg" id="fills">
-    <button data-v="touch" class="on">Touch</button>
-    <button data-v="mid">Mid</button></div>
-  <label>Show top</label><input id="top" type="number" min="1" max="50" value="10">
-
-  <label class="chk"><input type="checkbox" id="syn"> Dry run, no broker</label>
+  <label class="check"><input type="checkbox" id="syn"> Dry run, no broker</label>
   <button class="run" id="go">Run scan</button>
+</form>
+
+<main>
+  <div id="err" role="alert" aria-live="assertive"></div>
+  <div id="advice"></div>
+  <div id="facts"></div>
+  <div id="result">
+    <div class="card"><div class="empty"><span class="big">Nothing scanned yet</span>
+      Set your view on the left and press Run scan. Tick <b>Dry run, no broker</b> to
+      try the whole thing on a generated chain with no credentials.</div></div>
+  </div>
+  <div id="mom"></div>
+  <div id="diag"></div>
+</main>
 </div>
 
-<div class="main">
-  <div id="err"></div><div id="meta"></div><div id="mom"></div>
-  <div id="out"><div class="card hint">Set your view on the left and run a scan.</div></div>
-</div></div>
+<dialog id="credDlg" aria-labelledby="credTitle">
+  <header><h2 id="credTitle">Dhan credentials</h2>
+    <button class="x" id="credClose" aria-label="Close">×</button></header>
+  <div class="pad">
+    <div class="band"><b style="color:var(--ink)">Your credentials are never written to your computer.</b>
+      What you type here lives in this program's memory and is gone when you close it.
+      Values are never sent back to this page, and never anywhere but Dhan.</div>
+
+    <label for="cId">Client id</label>
+    <input id="cId" type="text" inputmode="numeric" autocomplete="off">
+    <label for="cTok">Access token for today</label>
+    <input id="cTok" type="password" autocomplete="off" placeholder="paste it here">
+    <p class="note">These two are all you need. Tokens last <b>24 hours</b>; copy
+      today's from web.dhan.co. A field left blank keeps what is already held.</p>
+
+    <div class="sep">or, instead of a token, let it fetch one</div>
+    <label for="cPin">PIN</label>
+    <input id="cPin" type="password" autocomplete="off">
+    <label for="cTotp">TOTP secret (base32)</label>
+    <input id="cTotp" type="password" autocomplete="off">
+    <p class="note">With the client id, these are <b>full access to your trading
+      account</b> and they never expire. The token above does.</p>
+    <div class="msg" id="credMsg" role="status" aria-live="polite"></div>
+  </div>
+  <footer>
+    <button class="btn primary" id="credSave">Use these</button>
+    <button class="btn" id="credTest">Test against Dhan</button>
+    <button class="btn danger" id="credForget">Forget</button>
+  </footer>
+</dialog>
 
 <script>
-const $=s=>document.querySelector(s), pick={mode:'direction',dir:'bullish',act:'sell',
-  meas:'real_world',fills:'touch',sort:'pop',rsrc:'auto',kind:'index'};
-for(const [id,key] of [['mode','mode'],['dir','dir'],['act','act'],['meas','meas'],
-                       ['fills','fills'],['sort','sort'],['rsrc','rsrc'],['kind','kind']])
-  $('#'+id).onclick=e=>{ if(e.target.tagName!=='BUTTON')return;
-    [...e.currentTarget.children].forEach(b=>b.classList.toggle('on',b===e.target));
-    pick[key]=e.target.dataset.v;
-    if(key==='meas') $('#vrpBox').style.display = pick.meas==='real_world'?'':'none';
-    if(key==='mode'){ $('#dirBox').style.display = pick.mode==='direction'?'':'none';
-                      $('#rangeBox').style.display = pick.mode==='range'?'':'none'; }
-    if(key==='rsrc') $('#rmanual').style.display = pick.rsrc==='manual'?'':'none';
-    if(key==='kind'){ $('#idxBox').style.display = pick.kind==='index'?'':'none';
-                      $('#stkBox').style.display = pick.kind==='stock'?'':'none';
-                      expiries(); } };
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const CSRF='__CSRF__';
+const hdrs={'Content-Type':'application/json','X-Optionscan-Token':CSRF};
+const pick={mode:'direction',dir:'bullish',act:'sell',meas:'real_world',
+            fills:'touch',sort:'pop',rsrc:'auto',kind:'index'};
 
-// The instrument the scan runs on: the dropdown for an index, the box for a stock.
-function instrument(){
-  return pick.kind==='index' ? $('#idxPick').value
-                             : ($('#stkPick').value||'').trim().toUpperCase();
+/* Segmented controls are radio groups: one press, one selection, and the
+   selected one is announced rather than only coloured. */
+for(const id of ['mode','dir','act','meas','fills','sort','rsrc','kind']){
+  $('#'+id).addEventListener('click',e=>{
+    const b=e.target.closest('button'); if(!b) return;
+    [...e.currentTarget.querySelectorAll('button')]
+      .forEach(x=>x.setAttribute('aria-checked',String(x===b)));
+    pick[id]=b.dataset.v;
+    if(id==='meas') $('#vrpBox').style.display = pick.meas==='real_world'?'':'none';
+    if(id==='mode'){ $('#dirBox').style.display   = pick.mode==='direction'?'':'none';
+                     $('#rangeBox').style.display = pick.mode==='range'?'':'none'; }
+    if(id==='rsrc') $('#rmanual').style.display = pick.rsrc==='manual'?'':'none';
+    if(id==='kind'){ $('#idxBox').style.display = pick.kind==='index'?'':'none';
+                     $('#stkBox').style.display = pick.kind==='stock'?'':'none';
+                     expiries(); }
+  });
 }
 
-const CSRF='__CSRF__';
-const credHeaders={'Content-Type':'application/json','X-Optionscan-Token':CSRF};
+const instrument=()=> pick.kind==='index' ? $('#idxPick').value
+                    : ($('#stkPick').value||'').trim().toUpperCase();
+const inr=n=>!isFinite(n)?'—':(n<0?'−':'')+'₹'+Math.abs(Math.round(n)).toLocaleString('en-IN');
+const pc =n=>!isFinite(n)?'—':(n*100).toFixed(1)+'%';
+const pt =n=>!isFinite(n)?'—':Math.round(n).toLocaleString('en-IN');
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const sgn=n=>`<span class="${n>=0?'up':'down'}">${inr(n)}</span>`;
 
-async function credStatus(){
+/* ---- credentials -------------------------------------------------------- */
+const dlg=$('#credDlg');
+const openCreds=()=>{ credStatus(); dlg.showModal(); $('#cId').focus(); };
+$('#credChip').onclick=openCreds;
+$('#credClose').onclick=()=>dlg.close();
+
+function chipState(d){
+  const c=$('#credChip'), t=$('#credChipText');
+  c.classList.remove('ok','bad');
+  if(!d){ t.textContent='Dhan: unavailable'; return; }
+  const f=d.fields||{};
+  if(f.DHAN_ACCESS_TOKEN){ c.classList.add('ok'); t.textContent='Dhan: token pasted'; }
+  else if(d.token_held){ const h=Math.floor((d.token_seconds_left||0)/3600);
+    c.classList.add('ok'); t.textContent=`Dhan: token live${h?` · ${h}h left`:''}`; }
+  else if(d.can_refresh){ c.classList.add('ok'); t.textContent='Dhan: will fetch a token'; }
+  else { c.classList.add('bad'); t.textContent='Dhan: not connected'; }
+}
+
+// The chip always follows the server; the line in the dialog is left alone when
+// it is showing the result of a button the user just pressed.
+async function credStatus(withMsg=true){
   try{
     const r=await fetch('/api/credentials',{headers:{'X-Optionscan-Token':CSRF}});
     const d=await r.json();
-    if(d.error){ $('#credDot').textContent='·'; return; }
-    $('#credPath').textContent=d.env_file;
-    const f=d.fields, have=f.DHAN_ACCESS_TOKEN||(f.DHAN_CLIENT_ID&&f.DHAN_PIN&&f.DHAN_TOTP_SECRET);
-    $('#credDot').textContent=have?'✓ set':'✗ not set';
-    $('#credDot').className=have?'pos':'neg';
-    // Only ever which fields exist, never what is in them.
-    $('#credMsg').textContent=Object.entries(f).filter(([,v])=>v).map(([k])=>k).join(', ')||'nothing stored yet';
-  }catch{}
+    if(d.error){ chipState(null); return; }
+    chipState(d);
+    if(!withMsg) return;
+    const held=Object.entries(d.fields).filter(([,v])=>v).map(([k])=>k.replace('DHAN_',''));
+    $('#credMsg').innerHTML = (held.length?`held in memory: ${held.join(', ')}`:'nothing held yet')
+      + (d.legacy_files.length
+         ? `<br><span class="down">An older version left ${d.legacy_files.length} credential
+            file(s) on this machine. <b>Forget</b> deletes them.</span>` : '');
+  }catch{ chipState(null); }
 }
 credStatus();
 
-$('#credSave').onclick=async()=>{
-  const b=$('#credSave'); b.disabled=true; $('#credMsg').textContent='saving…';
+async function credPost(path,body,label){
+  const btns=$$('#credDlg footer button'); btns.forEach(b=>b.disabled=true);
+  $('#credMsg').textContent=label;
   try{
-    const r=await fetch('/api/credentials',{method:'POST',headers:credHeaders,
-      body:JSON.stringify({DHAN_CLIENT_ID:$('#cId').value,DHAN_PIN:$('#cPin').value,
-        DHAN_TOTP_SECRET:$('#cTotp').value,DHAN_ACCESS_TOKEN:$('#cTok').value})});
+    const r=await fetch(path,{method:'POST',headers:hdrs,body:JSON.stringify(body)});
     const d=await r.json();
-    if(d.error){ $('#credMsg').innerHTML=`<span class="neg">${d.error}</span>`; }
-    else { for(const id of ['#cPin','#cTotp','#cTok']) $(id).value='';   // do not keep secrets in the DOM
-           $('#credMsg').innerHTML=`<span class="pos">saved to ${d.saved}</span>`;
-           credStatus(); expiries(); }
-  }catch(e){ $('#credMsg').innerHTML=`<span class="neg">${e}</span>`; }
-  finally{ b.disabled=false; }
+    if(d.error){ $('#credMsg').innerHTML=`<span class="down">${esc(d.error)}</span>`; return null; }
+    return d;
+  }catch(e){ $('#credMsg').innerHTML=`<span class="down">${esc(e)}</span>`; return null; }
+  finally{ btns.forEach(b=>b.disabled=false); }
+}
+
+$('#credSave').onclick=async()=>{
+  const d=await credPost('/api/credentials',{
+    DHAN_CLIENT_ID:$('#cId').value, DHAN_PIN:$('#cPin').value,
+    DHAN_TOTP_SECRET:$('#cTotp').value, DHAN_ACCESS_TOKEN:$('#cTok').value},'holding…');
+  if(!d) return;
+  for(const id of ['#cPin','#cTotp','#cTok','#cId']) $(id).value='';  // never leave secrets in the DOM
+  // Loading the expiries is the real test of a login, so get out of its way.
+  dlg.close(); chipState(d); expiries();
 };
 
 $('#credTest').onclick=async()=>{
-  const b=$('#credTest'); b.disabled=true; $('#credMsg').textContent='asking Dhan…';
-  try{
-    const r=await fetch('/api/credentials/test',{method:'POST',headers:credHeaders,body:'{}'});
-    const d=await r.json();
-    $('#credMsg').innerHTML=d.error?`<span class="neg">${d.error}</span>`
-      :`<span class="pos">ok: client ${d.client_id}, expiries ${d.expiries.join(', ')}</span>`;
-  }catch(e){ $('#credMsg').innerHTML=`<span class="neg">${e}</span>`; }
-  finally{ b.disabled=false; }
+  const d=await credPost('/api/credentials/test',{},'asking Dhan…');
+  credStatus(false);                         // a refusal drops the token
+  if(!d) return;
+  $('#credMsg').innerHTML=`<span class="up">Works. Client ${esc(d.client_id)},
+    expiries ${d.expiries.map(esc).join(', ')}.</span>`;
 };
 
-const inr=n=>(n<0?'-':'')+'₹'+Math.abs(Math.round(n)).toLocaleString('en-IN');
-const sgn=n=>`<span class="${n>=0?'pos':'neg'}">${inr(n)}</span>`;
+$('#credForget').onclick=async()=>{
+  const d=await credPost('/api/credentials/forget',{delete_files:true},'clearing…');
+  if(!d) return;
+  $('#credMsg').innerHTML='<span class="up">Cleared'
+    + (d.deleted.length?`, and deleted ${d.deleted.map(esc).join(', ')}`:'')+'.</span>';
+  chipState(d);
+};
 
+/* ---- instrument and expiry --------------------------------------------- */
 async function loadInstruments(){
   try{
     const r=await (await fetch('/api/instruments')).json();
-    $('#idxPick').innerHTML=(r.indices||['NIFTY']).map(n=>`<option>${n}</option>`).join('');
+    $('#idxPick').innerHTML=(r.indices||['NIFTY']).map(n=>`<option>${esc(n)}</option>`).join('');
     $('#idxPick').value=r.default||'NIFTY';
-  }catch(e){}
+  }catch{}
 }
 // Stock names come from a 29 MB master, so the list is fetched per prefix
 // rather than shipped to the page in full.
 let stkTimer=null;
-function stockSuggest(){
+$('#stkPick').addEventListener('input',()=>{
   clearTimeout(stkTimer);
   stkTimer=setTimeout(async()=>{
-    const q=($('#stkPick').value||'').trim();
-    if(q.length<1) return;
+    const q=($('#stkPick').value||'').trim(); if(!q) return;
     try{ const r=await (await fetch('/api/instruments?q='+encodeURIComponent(q))).json();
-      $('#stkList').innerHTML=(r.instruments||[]).map(n=>`<option value="${n}">`).join('');
-    }catch(e){}
+      $('#stkList').innerHTML=(r.instruments||[]).map(n=>`<option value="${esc(n)}">`).join('');
+    }catch{}
   },180);
-}
+});
 
 async function expiries(){
   const s=$('#expiry');
-  try{ const r=await (await fetch('/api/expiries?synthetic='+$('#syn').checked
-        +'&instrument='+encodeURIComponent(instrument()))).json();
-    s.innerHTML=(r.expiries||[]).map(e=>`<option>${e}</option>`).join('')
+  try{
+    const r=await (await fetch('/api/expiries?synthetic='+$('#syn').checked
+      +'&instrument='+encodeURIComponent(instrument()))).json();
+    s.innerHTML=(r.expiries||[]).map(e=>`<option>${esc(e)}</option>`).join('')
       || `<option>${r.error?'unavailable':'none'}</option>`;
+    // An expiry list that will not load is nearly always the token, so say so
+    // here instead of waiting for the scan to fail.
+    if(r.error) showError(r.error); else $('#err').innerHTML='';
   }catch{ s.innerHTML='<option>unavailable</option>'; }
 }
 $('#syn').onchange=expiries;
-$('#stkPick').addEventListener('input',stockSuggest);
 $('#stkPick').addEventListener('change',expiries);
 $('#idxPick').addEventListener('change',expiries);
 loadInstruments().then(expiries);
 
+function showError(msg){
+  const dead=/401|403|expired|token/i.test(msg);
+  $('#err').innerHTML=`<div class="callout crit"><span class="ic">!</span><div>
+    <div class="mono">${esc(msg)}</div>
+    ${dead?`<div style="margin-top:9px"><button class="btn" id="errCred">Open credentials</button></div>`:''}
+  </div></div>`;
+  if(dead) $('#errCred').onclick=openCreds;
+  credStatus(false);
+}
+
+/* ---- scan --------------------------------------------------------------- */
 let DATA=null;
 $('#go').onclick=async()=>{
   const b=$('#go'); b.disabled=true; b.textContent='Scanning…';
   // Clear old results immediately. Leaving them up during a scan lets a stale
   // table be read as the result of the inputs now showing on the left.
-  $('#err').innerHTML=''; $('#meta').innerHTML=''; $('#mom').innerHTML=''; DATA=null;
-  $('#out').innerHTML='<div class="card hint">Scanning the chain…</div>';
+  for(const id of ['#err','#advice','#facts','#mom','#diag']) $(id).innerHTML='';
+  DATA=null;
+  $('#result').innerHTML='<div class="card"><div class="empty">Reading the chain…</div></div>';
   try{
     const payload={mode:pick.mode,measure:pick.meas,fills:pick.fills,sort:pick.sort,
-      instrument:instrument(),
-      expiry:$('#expiry').value,vrp:+$('#vrp').value,min_pop:+$('#minpop').value,
-      top_n:+$('#top').value,synthetic:$('#syn').checked};
+      instrument:instrument(),expiry:$('#expiry').value,vrp:+$('#vrp').value,
+      min_pop:+$('#minpop').value,top_n:+$('#top').value,synthetic:$('#syn').checked};
     if(pick.mode==='range'){
-      if(pick.rsrc==='auto'){ payload.range='auto'; }
+      if(pick.rsrc==='auto') payload.range='auto';
       else{
         const lo=$('#rlo').value, hi=$('#rhi').value;
-        if(!lo||!hi){ $('#err').innerHTML='<div class="err">Give both ends of the range.</div>';
-          $('#out').innerHTML=''; b.disabled=false; b.textContent='Run scan'; return; }
+        if(!lo||!hi){ showError('Give both ends of the range.');
+          $('#result').innerHTML=''; return; }
         payload.range=lo+'-'+hi;
       }
     } else { payload.direction=pick.dir; payload.action=pick.act; }
-    const res=await fetch('/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify(payload)});
+    const res=await fetch('/api/scan',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     const d=await res.json();
-    if(!res.ok||d.error){ $('#err').innerHTML=`<div class="err">${d.error||'scan failed'}</div>`;
-      $('#out').innerHTML=''; return; }
+    if(!res.ok||d.error){ showError(d.error||'scan failed'); $('#result').innerHTML=''; return; }
     DATA=d; render(d);
-  }catch(e){ $('#err').innerHTML=`<div class="err">${e}</div>`; }
+  }catch(e){ showError(String(e)); }
   finally{ b.disabled=false; b.textContent='Run scan'; }
 };
 
 function render(d){
-  const m=d.meta, pc=n=>(n*100).toFixed(1)+'%';
-  const risky = m.mass_outside>0.02 || Math.abs(m.martingale_err)>2;
-  $('#meta').innerHTML=`<div class="meta ${risky?'warn':''}">
-    <span><b>${m.instrument}</b> (${m.kind})</span>
-    <span>lot <b>${m.lot_size}</b></span><span>strike step ${m.strike_step}</span>
-    <span>expiry <b>${m.expiry}</b></span><span>spot <b>${m.spot.toFixed(2)}</b></span>
-    <span>forward <b>${m.forward.toFixed(2)}</b></span><span>ATM IV <b>${pc(m.atm_vol)}</b></span>
-    <span><b>${m.days.toFixed(1)}</b>d left</span><span>measure <b>${m.measure}</b>${m.measure==='real_world'?` (vrp ${pc(m.vrp)})`:''}</span>
-    <span><b>${m.candidates}</b> passed filters</span>
-    <span>ranked by <b>${m.sort==='pop'?'POP':'EV/margin'}</b></span>
-    ${m.range?`<span>band <b>${Math.round(m.range[0]).toLocaleString('en-IN')}-${Math.round(m.range[1]).toLocaleString('en-IN')}</b>${m.auto_range_prob?' (from the chain)':''}</span><span>the chain puts <b>${pc(m.p_range)}</b> on settling inside it</span>`:''}
-    <span>parity ${m.parity_resid.toFixed(2)}pt</span><span>martingale ${m.martingale_err.toFixed(3)}pt</span>
-    <span>smile ${m.smile_strikes} strikes (${m.dropped} dropped)</span>
-    <span>IV vs broker ${(m.iv_vs_broker*100).toFixed(2)}vp</span>
-    <span>mass beyond strikes ${pc(m.mass_outside)}</span></div>
-    ${m.measure==='risk_neutral'?`<div class="err">Risk-neutral mode is a diagnostic. Every fairly priced structure has an expected value of zero here, so this ranking is noise. Do not trade it.</div>`:''}
-    ${m.sort==='pop'?`<div class="err">Ranked by probability of profit. POP and payoff size are two ends of the same stick, so this ordering prefers the widest profit zone, which is also the smallest reward for the margin blocked. Compare it against EV per margin before trading. See README section 1.</div>`:''}`;
+  const m=d.meta;
+  $('#qSpot').textContent=pt(m.spot);
+  $('#qIv').textContent=pc(m.atm_vol);
 
-  // Largest move, not final level. Shown on every scan, including the ones that
-  // return nothing, because when no structure passes the filters this table is
-  // the only answer on the screen.
-  const mo=m.momentum, pt=n=>Math.round(n).toLocaleString('en-IN');
-  $('#mom').innerHTML=`<div class="card" style="padding:0;margin-bottom:10px">
-    <table><thead>
-      <tr><th rowspan="2">Largest move</th><th colspan="3">${mo.next_session?'Next session':'Rest of today'}</th><th colspan="3">To expiry</th></tr>
-      <tr><th>Up</th><th>Level</th><th>Down</th><th>Up</th><th>Level</th><th>Down</th></tr></thead>
-    <tbody>${mo.session.map((r,i)=>{const e=mo.expiry[i];return `<tr>
-      <td>${r[0]==='average'?'average day':r[0]+' of days'}</td>
-      <td class="pos">+${pt(r[1])}</td><td>${pt(r[2])}</td><td class="neg">−${pt(r[3])}</td>
-      <td class="pos">+${pt(e[1])}</td><td>${pt(e[2])}</td><td class="neg">−${pt(e[3])}</td></tr>`}).join('')}
-    </tbody></table>
-    <div class="hint" style="padding:8px 10px;font-size:12px">
-      ${Math.round(mo.minutes_left)} minutes of ${mo.next_session?'the next session (today has closed)':'the session left'} ·
-      mean high−low <b>${pt(mo.session_range_pts)} pts</b> ·
-      sigma ${(mo.sigma_session*100).toFixed(2)}% today, ${(mo.sigma_expiry*100).toFixed(2)}% to expiry.
-      Read "80% of days" as: on 80 days in 100 the move from here stays inside that row.
-      This is the <b>largest</b> move, which is a different number from where NIFTY
-      settles — and it predicts size, never direction.</div></div>`;
+  /* Advisories. The POP warning is advice, not a failure, so it does not wear
+     the error colour -- a red box that is always there stops being read. */
+  let adv='';
+  if(m.measure==='risk_neutral') adv+=`<div class="callout crit"><span class="ic">!</span><div>
+    <b>Diagnostic mode.</b> Under the risk-neutral measure every fairly priced structure
+    has an expected value of exactly zero, by construction. This ranking is noise.
+    Do not trade it.</div></div>`;
+  if(m.sort==='pop') adv+=`<div class="callout warn"><span class="ic">▲</span><div>
+    <b>Ranked by probability of profit.</b> POP and payoff size are two ends of one
+    stick: this ordering prefers the widest profit zone, which is also the smallest
+    reward for the margin blocked. Read the EV column before trading, or switch the
+    ranking to EV / margin.</div></div>`;
+  $('#advice').innerHTML=adv;
 
-  if(!d.rows.length){ $('#out').innerHTML=`<div class="card hint">Nothing passed the filters. Lower the minimum POP, or widen the search in config.yaml.</div>`; return; }
+  const band=m.range?`<div class="fact"><div class="k">Band</div><div class="v num">${pt(m.range[0])}–${pt(m.range[1])}</div></div>
+    <div class="fact"><div class="k">Chain puts on it</div><div class="v num">${pc(m.p_range)}</div></div>`:'';
+  $('#facts').innerHTML=`<div class="card"><div class="facts">
+    <div class="fact"><div class="k">${esc(m.kind)}</div><div class="v">${esc(m.instrument)}</div></div>
+    <div class="fact"><div class="k">Expiry</div><div class="v num">${esc(m.expiry)}</div></div>
+    <div class="fact"><div class="k">Days left</div><div class="v num">${m.days.toFixed(1)}</div></div>
+    <div class="fact"><div class="k">Lot</div><div class="v num">${m.lot_size}</div></div>
+    <div class="fact"><div class="k">Strike step</div><div class="v num">${m.strike_step}</div></div>
+    <div class="fact"><div class="k">Forward</div><div class="v num">${m.forward.toFixed(0)}</div></div>
+    <div class="fact"><div class="k">Measure</div><div class="v">${m.measure==='real_world'?`vrp ${pc(m.vrp)}`:'risk neutral'}</div></div>
+    <div class="fact"><div class="k">Passed filters</div><div class="v num">${m.candidates.toLocaleString('en-IN')}</div></div>
+    ${band}</div></div>`;
 
-  $('#out').innerHTML=`<div class="card" id="chart"></div><div class="card" style="padding:0">
-    <table><thead><tr><th>#</th><th>Structure</th><th>POP</th><th>EV</th><th>EV/margin</th>
-    <th>Max profit</th><th>Max loss</th><th>CVaR 5%</th><th>Margin</th><th>Delta</th><th>Theta/day</th><th>Costs</th></tr></thead>
-    <tbody>${d.rows.map(r=>`<tr data-i="${r.rank-1}">
-      <td>${r.rank}</td><td>${r.name.replace(/_/g,' ')}</td><td>${pc(r.pop)}</td>
-      <td>${sgn(r.ev)}</td><td class="${r.ev_per_margin>=0?'pos':'neg'}">${pc(r.ev_per_margin)}</td>
-      <td class="pos">${inr(r.max_profit)}</td><td class="neg">${inr(r.max_loss)}</td>
-      <td class="neg">${inr(r.cvar5)}</td><td>${inr(r.margin)}</td>
-      <td>${r.greeks.delta.toFixed(1)}</td><td>${Math.round(r.greeks.theta)}</td>
-      <td>${inr(r.entry_costs)}</td></tr>
-      <tr><td colspan="12" class="legs">${r.legs.map(l=>
-        `${l.qty>0?'+':''}${l.qty} × ${Math.round(l.strike)} ${l.right} @ ${l.fill.toFixed(2)}`).join('&nbsp;&nbsp;·&nbsp;&nbsp;')}
-        &nbsp;&nbsp;│&nbsp;&nbsp;breakeven ${r.breakevens.map(x=>Math.round(x).toLocaleString('en-IN')).join(' and ')||'none'}
-        &nbsp;&nbsp;│&nbsp;&nbsp;STT ${inr(r.stt)}</td></tr>`).join('')}</tbody></table></div>`;
+  momentum(m.momentum);
+  diagnostics(m);
 
-  $('#out').querySelectorAll('tbody tr[data-i]').forEach(tr=>tr.onclick=()=>select(+tr.dataset.i));
+  if(!d.rows.length){
+    $('#result').innerHTML=`<div class="card"><div class="empty">
+      <span class="big">Nothing passed the filters</span>
+      Lower the minimum probability of profit, widen the band, or widen the search
+      in config.yaml. The largest-move table below still applies.</div></div>`;
+    return;
+  }
+
+  const rangeCols=m.range?'<th>Worst in band</th>':'';
+  $('#result').innerHTML=`
+    <div class="card"><header><h2>Payoff at expiry</h2>
+      <span class="note" style="margin:0" id="chartName"></span></header>
+      <div class="pad plot" id="plot"><div class="tip" id="tip"></div></div>
+      <p class="note" style="padding:0 16px 14px;margin:0">Drawn over the central 99%
+        of the chain's distribution. Max profit and max loss are measured over a
+        wider 1-in-10,000 range and are in the table below, not at the edge of
+        this picture.</p></div>
+    <div class="card"><header><h2>Ranked structures</h2>
+      <span class="note" style="margin:0">Click a row to chart it</span></header>
+      <div class="scroll"><table><thead><tr>
+        <th class="l">#</th><th class="l">Structure</th><th>POP</th><th>EV</th>
+        <th>EV / margin</th><th>Max profit</th><th>Max loss</th><th>CVaR 5%</th>
+        <th>Margin</th>${rangeCols}<th>Delta</th><th>Theta / day</th><th>Costs</th></tr></thead>
+      <tbody>${d.rows.map(r=>`
+        <tr class="pick" data-i="${r.rank-1}" aria-selected="false" tabindex="0">
+          <td class="l num">${r.rank}</td>
+          <td class="l nm">${esc(r.name.replace(/_/g,' '))}</td>
+          <td class="num">${pc(r.pop)}</td>
+          <td class="num">${sgn(r.ev)}</td>
+          <td class="num ${r.ev_per_margin>=0?'up':'down'}">${pc(r.ev_per_margin)}</td>
+          <td class="num up">${inr(r.max_profit)}</td>
+          <td class="num down">${inr(r.max_loss)}</td>
+          <td class="num down">${inr(r.cvar5)}</td>
+          <td class="num">${inr(r.margin)}</td>
+          ${m.range?`<td class="num ${r.min_pnl_in_range>0?'up':'down'}">${inr(r.min_pnl_in_range)}</td>`:''}
+          <td class="num">${r.greeks.delta.toFixed(1)}</td>
+          <td class="num">${Math.round(r.greeks.theta)}</td>
+          <td class="num">${inr(r.entry_costs)}</td></tr>
+        <tr><td class="legs" colspan="${m.range?13:12}">${r.legs.map(l=>
+          `<b>${l.qty>0?'+':'−'}${Math.abs(l.qty)}</b> × ${Math.round(l.strike)} ${l.right}
+           @ ${l.fill.toFixed(2)}`).join(' &nbsp;·&nbsp; ')}
+          &nbsp;│&nbsp; break-even ${r.breakevens.map(x=>pt(x)).join(' and ')||'none'}
+          &nbsp;│&nbsp; STT ${inr(r.stt)}</td></tr>`).join('')}
+      </tbody></table></div></div>`;
+
+  $$('#result tbody tr.pick').forEach(tr=>{
+    tr.onclick=()=>select(+tr.dataset.i);
+    tr.onkeydown=e=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); select(+tr.dataset.i); } };
+  });
   select(0);
 }
 
-function select(i){
-  $('#out').querySelectorAll('tbody tr[data-i]').forEach(t=>t.classList.toggle('on',+t.dataset.i===i));
-  chart(DATA.rows[i]);
+function momentum(mo){
+  $('#mom').innerHTML=`<div class="card">
+    <header><h2>Largest move — not where it settles</h2></header>
+    <div class="scroll"><table><thead>
+      <tr><th class="l" rowspan="2">Chance</th>
+          <th colspan="3">${mo.next_session?'Next session':'Rest of today'}</th>
+          <th colspan="3">To expiry</th></tr>
+      <tr><th>Up</th><th>Level</th><th>Down</th><th>Up</th><th>Level</th><th>Down</th></tr></thead>
+    <tbody>${mo.session.map((r,i)=>{const e=mo.expiry[i];return `<tr>
+      <td class="l">${r[0]==='average'?'average day':r[0]+' of days'}</td>
+      <td class="num up">+${pt(r[1])}</td><td class="num">${pt(r[2])}</td>
+      <td class="num down">−${pt(r[3])}</td>
+      <td class="num up">+${pt(e[1])}</td><td class="num">${pt(e[2])}</td>
+      <td class="num down">−${pt(e[3])}</td></tr>`}).join('')}
+    </tbody></table></div>
+    <p class="note" style="padding:12px 16px;margin:0">
+      ${Math.round(mo.minutes_left)} minutes of ${mo.next_session?'the next session — today has closed':'the session left'}
+      · mean high−low <b>${pt(mo.session_range_pts)} pts</b>
+      · sigma ${(mo.sigma_session*100).toFixed(2)}% today, ${(mo.sigma_expiry*100).toFixed(2)}% to expiry.
+      Read “80% of days” as: on 80 days in 100 the move from here stays inside that row.
+      This predicts <b>size, never direction</b>, and it is a different question from
+      where the index finally settles.</p></div>`;
 }
 
+function diagnostics(m){
+  const risky = m.mass_outside>0.02 || Math.abs(m.martingale_err)>2;
+  $('#diag').innerHTML=`<div class="card"><details${risky?' open':''}>
+    <summary style="padding:13px 16px;cursor:pointer;font-size:12px;color:var(--dim)">
+      Calibration ${risky?'<span class="down">— check this one</span>':'— all nominal'}</summary>
+    <div class="facts" style="border-top:1px solid var(--hair)">
+      <div class="fact"><div class="k">Parity residual</div><div class="v num">${m.parity_resid.toFixed(2)} pt</div></div>
+      <div class="fact"><div class="k">Martingale error</div><div class="v num">${m.martingale_err.toFixed(3)} pt</div></div>
+      <div class="fact"><div class="k">Smile strikes</div><div class="v num">${m.smile_strikes} <span style="color:var(--dim);font-size:12px">(${m.dropped} noisy)</span></div></div>
+      <div class="fact"><div class="k">IV vs broker</div><div class="v num">${(m.iv_vs_broker*100).toFixed(2)} vp</div></div>
+      <div class="fact"><div class="k">Mass beyond strikes</div><div class="v num">${pc(m.mass_outside)}</div></div>
+    </div></details></div>`;
+}
+
+function select(i){
+  $$('#result tbody tr.pick').forEach(t=>t.setAttribute('aria-selected',String(+t.dataset.i===i)));
+  const r=DATA.rows[i];
+  $('#chartName').textContent=`${r.name.replace(/_/g,' ')} · POP ${pc(r.pop)} · EV ${inr(r.ev)}`;
+  chart(r);
+}
+
+/* ---- the payoff chart ---------------------------------------------------
+   Two stacked panels, never two y-axes on one plot: P&L above, the chain's own
+   probability density below, sharing the x axis. Profit/loss is the diverging
+   pair; the density is a single neutral series in its own panel, so it competes
+   with neither. */
+let HOVER=null;
+// var() is NOT substituted inside SVG presentation attributes, in any engine, so
+// the chart reads the palette out of the stylesheet once and writes real values.
+const CS=getComputedStyle(document.documentElement);
+const C=k=>CS.getPropertyValue('--'+k).trim();
 function chart(r){
-  const g=DATA.grid, p=r.pnl, q=DATA.density, W=940,H=330,L=74,R=16,T=16,B1=214,T2=244,B2=300;
+  const g=DATA.grid, p=r.pnl, q=DATA.density, m=DATA.meta;
+  const W=1000,H=392,L=80,R=22,T=18,B1=252,T2=292,B2=352;
   const x0=g[0], x1=g[g.length-1];
-  const lo=Math.min(0,...p), hi=Math.max(0,...p), pad=(hi-lo)*0.08||1;
+  const lo=Math.min(0,...p), hi=Math.max(0,...p), pad=(hi-lo)*0.1||1;
   const sx=v=>L+(v-x0)/(x1-x0)*(W-L-R);
   const sy=v=>B1-(v-(lo-pad))/((hi+pad)-(lo-pad))*(B1-T);
   const qm=Math.max(...q), sq=v=>B2-v/qm*(B2-T2);
-  const z=sy(0), line=g.map((v,i)=>`${sx(v)},${sy(p[i])}`).join(' ');
-  const area=`M${sx(x0)},${z} L${line.replace(/ /g,' L')} L${sx(x1)},${z} Z`;
-  const dens=`M${sx(x0)},${B2} L`+g.map((v,i)=>`${sx(v)},${sq(q[i])}`).join(' L')+` L${sx(x1)},${B2} Z`;
-  const ticks=[lo-pad,(lo+hi)/2,hi+pad].concat([0]).map(v=>
-    `<line x1="${L}" x2="${W-R}" y1="${sy(v)}" y2="${sy(v)}" stroke="${v===0?'#4a5563':'#1f2630'}"/>
-     <text x="${L-8}" y="${sy(v)+4}" fill="#8b96a5" font-size="10" text-anchor="end">${inr(v)}</text>`).join('');
+  const z=sy(0);
+  const line=g.map((v,i)=>`${sx(v).toFixed(1)},${sy(p[i]).toFixed(1)}`).join(' ');
+  const area=`M${sx(x0)},${z} L`+line.split(' ').join(' L')+` L${sx(x1)},${z} Z`;
+  const dens=`M${sx(x0)},${B2} L`+g.map((v,i)=>`${sx(v).toFixed(1)},${sq(q[i]).toFixed(1)}`).join(' L')+` L${sx(x1)},${B2} Z`;
+
+  // Only figures that mean something: the curve's own extremes and the zero
+  // line. A tick at the midpoint of the scale is a number nobody needs.
+  const yv=[lo,hi,0];
+  const grid=yv.map(v=>`<line x1="${L}" x2="${W-R}" y1="${sy(v).toFixed(1)}" y2="${sy(v).toFixed(1)}"
+      stroke="${v===0?C('axis'):C('grid')}" stroke-width="1"/>
+    <text x="${L-10}" y="${sy(v)+4}" fill="${C('dim')}" font-size="11" text-anchor="end"
+      font-family="${C('mono')}">${inr(v)}</text>`).join('');
   const xt=[0,.25,.5,.75,1].map(f=>{const v=x0+(x1-x0)*f;
-    return `<text x="${sx(v)}" y="${B2+16}" fill="#8b96a5" font-size="10" text-anchor="middle">${Math.round(v).toLocaleString('en-IN')}</text>`;}).join('');
+    return `<text x="${sx(v).toFixed(1)}" y="${B2+20}" fill="${C('dim')}" font-size="11"
+      text-anchor="middle" font-family="${C('mono')}">${pt(v)}</text>`;}).join('');
+
+  const bandRect=(m.range&&m.range[0]<x1&&m.range[1]>x0)
+    ? `<rect x="${sx(Math.max(x0,m.range[0])).toFixed(1)}" y="${T}"
+        width="${(sx(Math.min(x1,m.range[1]))-sx(Math.max(x0,m.range[0]))).toFixed(1)}"
+        height="${B2-T}" fill="#ffffff" opacity=".045"/>` : '';
   const be=r.breakevens.filter(b=>b>=x0&&b<=x1).map(b=>
-    `<line x1="${sx(b)}" x2="${sx(b)}" y1="${T}" y2="${B1}" stroke="#d29922" stroke-dasharray="3 3"/>`).join('');
-  $('#chart').innerHTML=`<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto">
-    <defs><clipPath id="up"><rect x="0" y="${T}" width="${W}" height="${Math.max(0,z-T)}"/></clipPath>
-    <clipPath id="dn"><rect x="0" y="${z}" width="${W}" height="${Math.max(0,B1-z)}"/></clipPath></defs>
-    ${ticks}${be}
-    <path d="${area}" fill="#3fb950" opacity=".2" clip-path="url(#up)"/>
-    <path d="${area}" fill="#f85149" opacity=".2" clip-path="url(#dn)"/>
-    <polyline points="${line}" fill="none" stroke="#3fb950" stroke-width="2"/>
-    <line x1="${sx(DATA.meta.forward)}" x2="${sx(DATA.meta.forward)}" y1="${T}" y2="${B2}" stroke="#58a6ff" stroke-dasharray="4 4"/>
-    <path d="${dens}" fill="#58a6ff" opacity=".18"/>
-    <text x="${L}" y="${T2-6}" fill="#8b96a5" font-size="10">probability of NIFTY settling here</text>
+    `<line x1="${sx(b).toFixed(1)}" x2="${sx(b).toFixed(1)}" y1="${T}" y2="${B1}"
+       stroke="${C('warn')}" stroke-width="1" stroke-dasharray="3 3"/>
+     <text x="${sx(b).toFixed(1)}" y="${T+12}" fill="${C('warn')}" font-size="10"
+       text-anchor="middle">break-even</text>`).join('');
+  const fx=sx(m.forward);
+
+  $('#plot').innerHTML=`<div class="tip" id="tip"></div>
+  <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Payoff at expiry and the chain's probability density">
+    <title>${esc(r.name.replace(/_/g,' '))}: profit and loss at expiry against the settlement level</title>
+    <desc>Max profit ${inr(r.max_profit)}, max loss ${inr(r.max_loss)},
+      break-even ${r.breakevens.map(x=>pt(x)).join(' and ')||'none'}.
+      Every figure is also in the table below.</desc>
+    <defs>
+      <clipPath id="clipUp"><rect x="0" y="${T}" width="${W}" height="${Math.max(0,z-T)}"/></clipPath>
+      <clipPath id="clipDn"><rect x="0" y="${z}" width="${W}" height="${Math.max(0,B1-z)}"/></clipPath>
+    </defs>
+    ${bandRect}${grid}${be}
+    <path d="${area}" fill="${C('profit')}" opacity=".22" clip-path="url(#clipUp)"/>
+    <path d="${area}" fill="${C('loss')}"   opacity=".22" clip-path="url(#clipDn)"/>
+    <polyline points="${line}" fill="none" stroke="${C('profit')}" stroke-width="2"
+      stroke-linejoin="round" clip-path="url(#clipUp)"/>
+    <polyline points="${line}" fill="none" stroke="${C('loss')}" stroke-width="2"
+      stroke-linejoin="round" clip-path="url(#clipDn)"/>
+    <line x1="${fx.toFixed(1)}" x2="${fx.toFixed(1)}" y1="${T}" y2="${B2}"
+      stroke="${C('dim')}" stroke-width="1" stroke-dasharray="4 4"/>
+    <text x="${(fx+6).toFixed(1)}" y="${T+12}" fill="${C('dim')}" font-size="10">forward</text>
+    <path d="${dens}" fill="${C('dim')}" opacity=".20"/>
+    <polyline points="${g.map((v,i)=>`${sx(v).toFixed(1)},${sq(q[i]).toFixed(1)}`).join(' ')}"
+      fill="none" stroke="${C('dim')}" stroke-width="1"/>
+    <text x="${L}" y="${T2-8}" fill="${C('dim')}" font-size="11">probability it settles here</text>
     ${xt}
-    <text x="${sx(DATA.meta.forward)+5}" y="${T+11}" fill="#58a6ff" font-size="10">forward</text>
+    <g id="cross" style="display:none">
+      <line id="crossL" y1="${T}" y2="${B2}" stroke="${C('ink')}" stroke-width="1" opacity=".45"/>
+      <circle id="crossD" r="4.5" fill="${C('profit')}" stroke="${C('surface')}" stroke-width="2"/>
+    </g>
   </svg>`;
+
+  // An HTML chart is interactive by default: crosshair and read-out on hover.
+  const svg=$('#plot svg'), tip=$('#plot .tip');
+  HOVER=(ev)=>{
+    const rect=svg.getBoundingClientRect();
+    const vx=(ev.clientX-rect.left)/rect.width*W;
+    if(vx<L||vx>W-R){ $('#cross').style.display='none'; tip.style.opacity=0; return; }
+    const val=x0+(vx-L)/(W-L-R)*(x1-x0);
+    let i=Math.round((val-x0)/(x1-x0)*(g.length-1));
+    i=Math.max(0,Math.min(g.length-1,i));
+    $('#cross').style.display='';
+    $('#crossL').setAttribute('x1',sx(g[i]).toFixed(1));
+    $('#crossL').setAttribute('x2',sx(g[i]).toFixed(1));
+    $('#crossD').setAttribute('cx',sx(g[i]).toFixed(1));
+    $('#crossD').setAttribute('cy',sy(p[i]).toFixed(1));
+    $('#crossD').setAttribute('fill',p[i]>=0?C('profit'):C('loss'));
+    tip.innerHTML=`<div class="h">${pt(g[i])}</div>
+      <div class="r"><span>P&amp;L</span><b class="${p[i]>=0?'up':'down'}">${inr(p[i])}</b></div>
+      <div class="r"><span>probability</span><b>${(q[i]/qm*100).toFixed(0)}% of peak</b></div>`;
+    const px=sx(g[i])/W*rect.width;
+    tip.style.left=Math.min(rect.width-186,Math.max(4,px+14))+'px';
+    tip.style.top='12px'; tip.style.opacity=1;
+  };
+  svg.onmousemove=HOVER;
+  svg.onmouseleave=()=>{ $('#cross').style.display='none'; tip.style.opacity=0; };
 }
 </script></body></html>

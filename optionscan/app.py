@@ -19,7 +19,7 @@ import numpy as np
 import yaml
 from flask import Flask, jsonify, request
 
-from . import auth, cli, dhan, instruments, settings, setup_cmd, synthetic
+from . import auth, cli, dhan, instruments, settings, synthetic
 
 app = Flask(__name__)
 UI = pathlib.Path(__file__).with_name("ui.html")
@@ -37,6 +37,11 @@ LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 CRED_FIELDS = ("DHAN_CLIENT_ID", "DHAN_PIN", "DHAN_TOTP_SECRET", "DHAN_ACCESS_TOKEN")
 
+# Files an older version of this program wrote. Nothing writes them now; they
+# are listed so the page can offer to delete them, because a 24-hour token left
+# in a file is both a dead token and account access sitting on the disk.
+LEGACY_FILES = (settings.USER_DIR / ".env", pathlib.Path("~/.dhan/token.json").expanduser())
+
 
 def _guard():
     """None if the request may touch credentials, else a (json, status) refusal."""
@@ -50,15 +55,21 @@ def _guard():
 
 
 def _cred_status():
-    """Which credentials exist, and where from. Never the values themselves."""
-    env_file = settings.load_env()
-    cache = auth.CACHE
+    """Which credentials are held, and whether a token is live. Never the values.
+
+    This must NOT re-read a .env file: it is polled by the page, and reloading
+    would quietly put back whatever the user just pressed Forget to remove.
+    """
+    have, left = auth.held()
+    fields = {k: bool(os.environ.get(k)) for k in CRED_FIELDS}
     return {
-        "fields": {k: bool(os.environ.get(k)) for k in CRED_FIELDS},
-        "env_file": str(settings.USER_DIR / ".env"),
-        "env_file_exists": (settings.USER_DIR / ".env").is_file(),
-        "loaded_from": str(env_file) if env_file else None,
-        "token_cached": cache.is_file(),
+        "fields": fields,
+        "stored": "memory",
+        "token_held": have,
+        "token_seconds_left": None if left is None else int(left),
+        "can_refresh": all(fields[k] for k in
+                           ("DHAN_CLIENT_ID", "DHAN_PIN", "DHAN_TOTP_SECRET")),
+        "legacy_files": [str(p) for p in LEGACY_FILES if p.is_file()],
     }
 
 
@@ -85,16 +96,44 @@ def credentials_put():
     for k in CRED_FIELDS:
         if not values[k] and os.environ.get(k):
             values[k] = os.environ[k]
-    path = setup_cmd.write_env(values, settings.USER_DIR / ".env")
+    if not values["DHAN_CLIENT_ID"]:
+        return jsonify({"error": "enter your client id too; Dhan requires it "
+                                 "alongside the token on every request"}), 400
+    # Memory only. Nothing is written to the disk, so the 24-hour token cannot
+    # outlive the session that it was valid for, and closing the program leaves
+    # no account access behind on the machine.
     for k, v in values.items():
         if v:
             os.environ[k] = v
         else:
             os.environ.pop(k, None)
-    # The cached access token belongs to the old credentials; a stale one would
-    # be reused for up to 24h and fail against the new client id.
-    auth.CACHE.unlink(missing_ok=True)
-    return jsonify({"saved": str(path), **_cred_status()})
+    # A token derived from the previous credentials would be reused against the
+    # new client id and fail.
+    auth.forget()
+    return jsonify({"stored": "memory", **_cred_status()})
+
+
+@app.post("/api/credentials/forget")
+def credentials_forget():
+    """Drop everything held, and optionally delete what an older version wrote."""
+    bad = _guard()
+    if bad:
+        return bad
+    body = request.get_json(silent=True) or {}
+    for k in CRED_FIELDS:
+        os.environ.pop(k, None)
+    auth.forget()
+    deleted = []
+    if body.get("delete_files"):
+        for f in LEGACY_FILES:
+            try:
+                f.unlink()
+                deleted.append(str(f))
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                return jsonify({"error": f"could not delete {f}: {e}"}), 400
+    return jsonify({"deleted": deleted, **_cred_status()})
 
 
 @app.post("/api/credentials/test")
@@ -237,7 +276,14 @@ def scan():
         return jsonify({"error": f"{type(e).__name__}: {e}"}), 400
 
     target = diag["target"]      # "auto" comes back from run() as real bounds
-    lo, hi = dens.quantile(1e-3), dens.quantile(1 - 1e-3)
+    # The window the chart is drawn over. A 1-in-1000 window is far too wide to
+    # read: the put wing's vol makes it reach -23% against +8%, so most of the
+    # plot is a flat line over index levels that will not occur, and the strikes
+    # that matter are squeezed into a fifth of it. The central 99% still holds
+    # every break-even and every strike in play. Max profit and max loss are
+    # measured over the wider 1-in-10,000 window and come from the table, not
+    # from the edge of this picture.
+    lo, hi = dens.quantile(5e-3), dens.quantile(1 - 5e-3)
     win = (dens.s >= lo) & (dens.s <= hi)
     out = []
     for i, r in enumerate(rows[: int(cfg["scan"]["top_n"])], 1):

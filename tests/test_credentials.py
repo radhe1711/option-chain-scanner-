@@ -1,16 +1,15 @@
 """The in-dashboard credentials pane.
 
-These tests never touch the real ~/.optionscan or ~/.dhan: both paths are
-redirected to a tmp_path first. A test that wrote to the real ones could delete
-a working token cache.
+Credentials live in this process and nowhere else. These tests never touch the
+real ~/.optionscan or ~/.dhan: both paths are redirected to a tmp_path first,
+so a test cannot delete a real user's file.
 """
 import os
-import pathlib
 
 import pytest
 
 from optionscan import app as webapp
-from optionscan import auth, settings
+from optionscan import auth, dhan, settings
 
 SECRET = "JBSWY3DPEHPK3PXP"
 
@@ -18,12 +17,15 @@ SECRET = "JBSWY3DPEHPK3PXP"
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "USER_DIR", tmp_path / ".optionscan")
-    monkeypatch.setattr(auth, "CACHE", tmp_path / ".dhan" / "token.json")
+    monkeypatch.setattr(webapp, "LEGACY_FILES",
+                        (tmp_path / ".optionscan" / ".env", tmp_path / ".dhan" / "token.json"))
     monkeypatch.setattr(webapp, "_HOST", "127.0.0.1")
     monkeypatch.chdir(tmp_path)          # keep settings.load_env off the repo .env
     for k in webapp.CRED_FIELDS:
         monkeypatch.delenv(k, raising=False)
-    return webapp.app.test_client()
+    auth.forget()
+    yield webapp.app.test_client()
+    auth.forget()
 
 
 def hdr(extra=None):
@@ -60,10 +62,11 @@ def test_rejected_when_not_bound_to_localhost(client, monkeypatch):
 def test_status_reports_presence_only(client):
     d = client.get("/api/credentials", headers=hdr()).get_json()
     assert d["fields"] == {k: False for k in webapp.CRED_FIELDS}
-    assert not d["env_file_exists"]
+    assert d["stored"] == "memory"
+    assert d["token_held"] is False and d["legacy_files"] == []
 
 
-def test_save_writes_a_private_file_and_never_echoes_values(client):
+def test_save_keeps_the_values_in_memory_and_never_echoes_them(client):
     r = client.post("/api/credentials", headers=hdr(), json={
         "DHAN_CLIENT_ID": "1000000001", "DHAN_PIN": "1234",
         "DHAN_TOTP_SECRET": SECRET})
@@ -72,10 +75,41 @@ def test_save_writes_a_private_file_and_never_echoes_values(client):
     for secret in ("1234", SECRET):
         assert secret not in body, "a credential value came back to the browser"
     d = r.get_json()
-    written = pathlib.Path(d["saved"]).read_text(encoding="utf-8")
-    assert f"DHAN_TOTP_SECRET={SECRET}" in written
+    assert d["stored"] == "memory"
     assert d["fields"]["DHAN_CLIENT_ID"] and d["fields"]["DHAN_PIN"]
     assert os.environ["DHAN_PIN"] == "1234"      # live process picks it up, no restart
+
+
+def test_saving_credentials_writes_no_file_at_all(client, tmp_path):
+    """The whole point. A 24-hour token in a file is a dead token tomorrow and
+    account access on the disk today."""
+    client.post("/api/credentials", headers=hdr(), json={
+        "DHAN_CLIENT_ID": "1000000001", "DHAN_PIN": "1234",
+        "DHAN_TOTP_SECRET": SECRET, "DHAN_ACCESS_TOKEN": "tok"})
+    written = [p for p in tmp_path.rglob("*") if p.is_file()]
+    assert written == [], f"credentials reached the disk: {written}"
+
+
+def test_forget_clears_everything_held(client):
+    client.post("/api/credentials", headers=hdr(), json={
+        "DHAN_CLIENT_ID": "1000000001", "DHAN_PIN": "1234", "DHAN_TOTP_SECRET": SECRET})
+    auth.remember("live-token")
+    d = client.post("/api/credentials/forget", headers=hdr(), json={}).get_json()
+    assert d["fields"] == {k: False for k in webapp.CRED_FIELDS}
+    assert d["token_held"] is False
+    assert auth.held() == (False, 0.0)
+
+
+def test_forget_deletes_what_an_older_version_wrote(client):
+    env, tok = webapp.LEGACY_FILES
+    for f in (env, tok):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("DHAN_PIN=1234")
+    d = client.post("/api/credentials/forget", headers=hdr(),
+                    json={"delete_files": True}).get_json()
+    assert sorted(d["deleted"]) == sorted([str(env), str(tok)])
+    assert not env.exists() and not tok.exists()
+    assert d["legacy_files"] == []
 
 
 def test_blank_field_keeps_the_stored_value(client):
@@ -87,17 +121,16 @@ def test_blank_field_keeps_the_stored_value(client):
     assert os.environ["DHAN_PIN"] == "9999"
 
 
-def test_save_clears_a_stale_token_cache(client):
-    auth.CACHE.parent.mkdir(parents=True, exist_ok=True)
-    auth.CACHE.write_text('{"access_token": "old", "expires_at": 1e12}')
+def test_save_drops_a_token_derived_from_the_previous_credentials(client):
+    auth.remember("token-for-the-old-client", expires_at=1e12)
     client.post("/api/credentials", headers=hdr(), json={"DHAN_CLIENT_ID": "1000000002"})
-    assert not auth.CACHE.exists(), "token for the previous client id was kept"
+    assert auth.held() == (False, 0.0), "token for the previous client id was kept"
 
 
 def test_non_numeric_client_id_is_refused(client):
     r = client.post("/api/credentials", headers=hdr(), json={"DHAN_CLIENT_ID": "abc"})
     assert r.status_code == 400
-    assert not (settings.USER_DIR / ".env").exists()
+    assert not os.environ.get("DHAN_CLIENT_ID")
 
 
 def test_empty_save_is_refused(client):
@@ -112,4 +145,54 @@ def test_test_endpoint_reports_the_failure_instead_of_crashing(client):
     """
     r = client.post("/api/credentials/test", headers=hdr(), json={})
     assert r.status_code == 400
-    assert "DHAN_CLIENT_ID" in r.get_json()["error"]
+    # The message has to tell the user what to do, not name an environment
+    # variable they were never asked to set.
+    assert "Credentials" in r.get_json()["error"]
+
+
+def test_client_id_and_token_alone_are_enough(client, monkeypatch):
+    """What the dialog promises: those two fields reach Dhan and nothing else is
+    asked for. A token without the client id is refused at once, because Dhan
+    would refuse it later with a less useful message."""
+    r = client.post("/api/credentials", headers=hdr(), json={"DHAN_ACCESS_TOKEN": "tok"})
+    assert r.status_code == 400 and "client id" in r.get_json()["error"]
+
+    sent = {}
+    monkeypatch.setattr(dhan, "_post", lambda path, token, cid, payload:
+                        sent.update(token=token, cid=cid) or ["2026-12-29"])
+    client.post("/api/credentials", headers=hdr(),
+                json={"DHAN_CLIENT_ID": "1000000001", "DHAN_ACCESS_TOKEN": "tok"})
+    r = client.post("/api/credentials/test", headers=hdr(), json={})
+    assert r.status_code == 200, r.data
+    assert sent == {"token": "tok", "cid": "1000000001"}
+
+
+@pytest.mark.parametrize("reply,kept", [
+    ('{"data":{"807":"Access token is expired"},"status":"failed"}', False),
+    ('{"data":{"806":"Data APIs not Subscribed"},"status":"failed"}', True),
+])
+def test_a_refusal_shows_dhans_reason_and_drops_only_a_bad_token(client, monkeypatch,
+                                                                 reply, kept):
+    class Resp:
+        status_code, text = 401, reply
+
+    monkeypatch.setattr(dhan.requests, "post", lambda *a, **k: Resp())
+    monkeypatch.setattr(dhan, "_MIN_GAP", 0)
+    monkeypatch.setenv("DHAN_ACCESS_TOKEN", "tok")
+    with pytest.raises(RuntimeError) as e:
+        dhan._post("/optionchain/expirylist", "tok", "1", {})
+    assert reply in str(e.value)
+    assert bool(os.environ.get("DHAN_ACCESS_TOKEN")) is kept
+
+
+def test_the_page_never_puts_a_css_variable_in_an_svg_attribute():
+    """var() is not substituted inside SVG presentation attributes in any engine.
+
+    The chart therefore has to read the palette out of the stylesheet and write
+    real values; a var() that slips back into stroke=, fill= or font-family=
+    paints the curve black on black, which no unit test would otherwise catch.
+    """
+    import re
+    from optionscan import app as webapp
+    page = webapp.UI.read_text(encoding="utf-8")
+    assert not re.findall(r'(?:stroke|fill|font-family|opacity)="var\(', page)
