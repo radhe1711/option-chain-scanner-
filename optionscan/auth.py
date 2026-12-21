@@ -8,40 +8,61 @@ direct TOTP endpoint:
     POST https://auth.dhan.co/app/generateAccessToken?dhanClientId=&pin=&totp=
 
 Given the TOTP shared secret, the code is generated locally, so no browser and
-no typing is involved. The token is cached on disk and reused until it is close
-to expiry, which means a scheduled scan refreshes at most once a day by itself.
+no typing is involved.
+
+NOTHING IS WRITTEN TO DISK. The token lives in this process and dies with it.
+It was cached in ~/.dhan/token.json, which was wrong twice over: a 24-hour
+token in a file is mostly a DEAD token handed to the next run -- the 401 the
+chain endpoint returns -- and it leaves account access lying on the disk for a
+day. Re-pasting a token, or re-deriving one from the TOTP secret, costs a
+second; serving a stale one costs a confusing failure.
 
 SECURITY, stated plainly: the client id, the PIN and the TOTP secret together
-are full account access, and putting them on one machine collapses two factors
-into one. Keep them in a 0600 file on a machine only you reach, whitelist that
-machine's static IP in the Dhan API settings, and never put them in a repo.
+are full account access, and holding all three on one machine collapses two
+factors into one. Prefer pasting the daily access token, which expires by
+itself. Whitelist the machine's static IP in the Dhan API settings, and never
+put any of it in a repo.
 """
-import json
 import os
-import pathlib
 import time
 
 import requests
 
 AUTH_BASE = "https://auth.dhan.co"
-CACHE = pathlib.Path(os.environ.get("DHAN_TOKEN_CACHE", "~/.dhan/token.json")).expanduser()
 REFRESH_MARGIN_S = 30 * 60      # refresh when under half an hour remains
 
-
-def _read_cache():
-    try:
-        d = json.loads(CACHE.read_text())
-        if d.get("access_token") and d.get("expires_at", 0) - time.time() > REFRESH_MARGIN_S:
-            return d["access_token"]
-    except (OSError, ValueError, KeyError):
-        pass
-    return None
+# The whole credential store: this dict and os.environ, both of which are this
+# process's memory. Closing the program forgets everything.
+_LIVE = {"token": None, "expires_at": 0.0}
 
 
-def _write_cache(token, expires_at):
-    CACHE.parent.mkdir(parents=True, exist_ok=True)
-    CACHE.write_text(json.dumps({"access_token": token, "expires_at": expires_at}))
-    CACHE.chmod(0o600)
+def remember(token, expires_at=None):
+    _LIVE["token"] = token or None
+    _LIVE["expires_at"] = float(expires_at or (time.time() + 23 * 3600))
+
+
+def forget():
+    """Drop the held token. The next call derives or asks for a new one."""
+    _LIVE["token"], _LIVE["expires_at"] = None, 0.0
+
+
+def invalidate():
+    """Dhan refused the token: drop it AND the pasted one, so a retry can recover.
+
+    Keeping a token Dhan has rejected turns one 401 into every later call
+    failing the same way, and hides the working TOTP path behind it.
+    """
+    forget()
+    os.environ.pop("DHAN_ACCESS_TOKEN", None)
+
+
+def held():
+    """(have a token, seconds left on it). Never the token itself."""
+    if os.environ.get("DHAN_ACCESS_TOKEN"):
+        return True, None                  # pasted: Dhan knows the expiry, we do not
+    if not _LIVE["token"]:
+        return False, 0.0
+    return True, max(0.0, _LIVE["expires_at"] - time.time())
 
 
 def _generate(client_id, pin, totp_secret):
@@ -69,20 +90,19 @@ def _generate(client_id, pin, totp_secret):
 
 
 def access_token():
-    """A valid token, from cache, from a TOTP refresh, or from the environment."""
+    """A valid token: the pasted one, the one held in memory, or a fresh TOTP one."""
     manual = os.environ.get("DHAN_ACCESS_TOKEN")
     if manual:
-        return manual                      # pasted token wins, for a quick one-off run
-    cached = _read_cache()
-    if cached:
-        return cached
+        return manual                      # pasted token wins, for the day it lasts
+    if _LIVE["token"] and _LIVE["expires_at"] - time.time() > REFRESH_MARGIN_S:
+        return _LIVE["token"]
     client_id = os.environ.get("DHAN_CLIENT_ID")
     pin, secret = os.environ.get("DHAN_PIN"), os.environ.get("DHAN_TOTP_SECRET")
     if not (client_id and pin and secret):
         raise RuntimeError(
-            "No usable Dhan token. Either export DHAN_ACCESS_TOKEN for a one-off run, or set\n"
-            "DHAN_CLIENT_ID, DHAN_PIN and DHAN_TOTP_SECRET for hands-off daily refresh.\n"
-            "See README.md > Credentials.")
+            "No usable Dhan token. Paste today's access token in the credentials "
+            "panel, or give your client id, PIN and TOTP secret there and it will "
+            "derive one itself. Nothing is written to disk either way.")
     token, exp = _generate(client_id, pin, secret)
-    _write_cache(token, exp)
+    remember(token, exp)
     return token
