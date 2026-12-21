@@ -168,13 +168,23 @@ def scan():
             return jsonify({"error": f"action must be one of {', '.join(ACTIONS)}"}), 400
     if body.get("sort") is not None and body["sort"] not in cli.SORTS:
         return jsonify({"error": f"sort must be one of {', '.join(cli.SORTS)}"}), 400
-    vrp = float(body.get("vrp", 0.0) or 0.0)
+    cfg = _cfg()
+    # One vrp, settled once and then used for the check, the scan and the reply.
+    # These were three separate expressions, so the number that was validated
+    # was not the number that ran: a body carrying "vrp": null passed the check
+    # as 0.0 and then reached float(None) inside the scan, which surfaced as a
+    # TypeError instead of a message the user can act on. Every numeric field
+    # from the body is cast here, at the boundary, for the same reason.
+    try:
+        vrp = cfg["model"]["vrp"] if body.get("vrp") is None else float(body["vrp"])
+        for key in ("min_pop", "min_credit_to_width", "top_n", "min_margin"):
+            if body.get(key) is not None:
+                cfg["scan"][key] = float(body[key])
+    except (TypeError, ValueError):
+        return jsonify({"error": "vrp, min_pop, min_credit_to_width, top_n and "
+                                 "min_margin must be numbers"}), 400
     if not 0.0 <= vrp < 1.0:
         return jsonify({"error": "vrp must be between 0 and 1"}), 400
-    cfg = _cfg()
-    for key in ("min_pop", "min_credit_to_width", "top_n", "min_margin"):
-        if body.get(key) is not None:
-            cfg["scan"][key] = float(body[key])
     if body.get("fills"):
         cfg["fills"]["model"] = body["fills"]
     try:
@@ -189,8 +199,7 @@ def scan():
                 T = cli.year_fraction(expiry)
             rows, forward, atm_vol, diag, dens = cli.run(
                 cfg, body.get("direction"), body.get("action"), oc, spot, T,
-                body.get("measure", cfg["model"]["measure"]),
-                float(body.get("vrp", cfg["model"]["vrp"])),
+                body.get("measure", cfg["model"]["measure"]), vrp,
                 target=target, sort=body.get("sort"))
     except Exception as e:
         return jsonify({"error": f"{type(e).__name__}: {e}"}), 400
@@ -215,7 +224,7 @@ def scan():
         "meta": {
             "expiry": expiry, "spot": spot, "forward": forward, "atm_vol": atm_vol,
             "days": T * 365, "measure": dens.label,
-            "vrp": float(body.get("vrp", cfg["model"]["vrp"])),
+            "vrp": vrp,
             "candidates": len(rows),
             "parity_resid": diag["parity_max_resid"],
             "martingale_err": diag["martingale_error_pts"],

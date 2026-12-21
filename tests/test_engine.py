@@ -303,3 +303,30 @@ def test_webapp_reports_errors_instead_of_crashing():
     r = webapp.app.test_client().post("/api/scan", json={"direction": "sideways",
                                                          "action": "sell", "synthetic": True})
     assert r.status_code == 400 and "error" in r.get_json()
+
+
+@pytest.mark.parametrize("field,value,msg", [
+    ("vrp", "abc", "number"),
+    ("vrp", 1.5, "between"),
+    ("min_pop", "high", "number"),
+])
+def test_webapp_refuses_non_numeric_scan_fields(field, value, msg):
+    """Every numeric field in the request body is cast at the boundary, so bad
+    input comes back as a message rather than as a 500 from inside the scan."""
+    from optionscan import app as webapp
+    body = {"direction": "neutral", "action": "sell", "synthetic": True, field: value}
+    r = webapp.app.test_client().post("/api/scan", json=body)
+    assert r.status_code == 400, r.data[:200]
+    assert msg in r.get_json()["error"]
+
+
+def test_webapp_null_vrp_falls_back_to_the_config_value():
+    """Regression test. The validated vrp was a different expression from the
+    one the scan ran, so "vrp": null passed the check as 0.0 and then reached
+    float(None) inside the scan, which the user saw as a TypeError."""
+    from optionscan import app as webapp
+    r = webapp.app.test_client().post("/api/scan", json={
+        "direction": "neutral", "action": "sell", "synthetic": True,
+        "top_n": 2, "vrp": None})
+    assert r.status_code == 200, r.data[:200]
+    assert r.get_json()["meta"]["vrp"] == CFG["model"]["vrp"]

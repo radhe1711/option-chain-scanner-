@@ -6,6 +6,28 @@ expiry, and ranks every hedged structure it can build by expected value.
 
 Every suggestion is defined-risk. No naked legs are ever produced.
 
+## Download and run it (Windows, no Python needed)
+
+1. Download `NIFTY-Option-Scanner.exe` from
+   [Releases](https://github.com/radhe1711/option-chain-scanner-/releases).
+2. Double-click it. A small console window opens with the address in it, and
+   your browser goes to the scanner by itself.
+3. Tick **Dry run, no broker** and press Scan. That works straight away, on a
+   generated chain, with no credentials and no account.
+4. For the live chain, open the credentials pane and enter your Dhan client id,
+   PIN and TOTP secret. They are written to `~/.optionscan/.env` on your own
+   machine, at mode 0600, and are sent nowhere but Dhan.
+
+Windows SmartScreen flags any unsigned executable. **More info -> Run anyway.**
+Nothing is hidden: the build runs on a GitHub Windows runner from
+[.github/workflows/build-windows.yml](.github/workflows/build-windows.yml), it
+runs the full test suite first, and the executable it attaches to the release is
+built from the tagged commit.
+
+Keep the console window open while you use the scanner. Closing it stops the
+server. Nothing is installed and nothing is left behind except the credential
+file you choose to save.
+
 ## Run it
 
 ```bash
