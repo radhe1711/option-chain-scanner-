@@ -1,0 +1,56 @@
+# Builds the double-clickable Windows executable.
+#
+# The scanner is a Windows desktop tool, and a Windows binary cannot be built
+# anywhere else, so the build runs on a Windows runner. Push a tag to publish a
+# download; use "Run workflow" on the Actions tab to get an unreleased build.
+name: Build Windows app
+
+on:
+  push:
+    tags: ["v*"]
+  # Also on pull requests, so the Windows build and the test suite are proven
+  # on Windows before a tag is ever pushed. The release step below is guarded
+  # on the ref being a tag, so a pull request builds and publishes nothing.
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write        # to attach the executable to the release
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The branch head, not the pull request's merge commit. GitHub creates
+          # refs/pull/N/merge after the event fires and it is not always
+          # fetchable, which failed this job with "couldn't find remote ref"
+          # before a single build step ran. The build only needs the branch's own
+          # tree. On a tag push head_ref is empty, which checkout reads as the
+          # ref that triggered the run, so the release build still gets the tag.
+          ref: ${{ github.head_ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt pyinstaller
+
+      # The suite asserts the engine's own invariants, including that expected
+      # value is zero under the risk-neutral measure. A build that fails it
+      # would ship wrong numbers, so it must not reach a release.
+      - run: python -m pytest -q
+
+      - run: python -m PyInstaller --noconfirm --clean optionscan.spec
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NIFTY-Option-Scanner-windows
+          path: dist/NIFTY-Option-Scanner.exe
+
+      - if: startsWith(github.ref, 'refs/tags/')
+        run: gh release create "${{ github.ref_name }}" "dist/NIFTY-Option-Scanner.exe" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

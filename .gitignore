@@ -1,0 +1,24 @@
+# Credentials. DHAN_PIN and DHAN_TOTP_SECRET live here: never commit them.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Dhan access-token cache, if it is ever redirected into the checkout.
+token.json
+.dhan/
+.optionscan/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+
+# Scanner output
+*.png

@@ -1,0 +1,272 @@
+"""Local web UI for the scanner.
+
+Binds to 127.0.0.1 by default and on purpose. The process holds Dhan
+credentials and has no login of its own, so it must not be exposed. To reach it
+from another machine, tunnel instead:
+
+    ssh -N -L 8000:127.0.0.1:8000 you@your-server
+
+The scan itself is the same `cli.run` the command line uses, so the UI cannot
+drift away from the tested engine.
+"""
+import argparse
+import os
+import pathlib
+import secrets
+import threading
+
+import numpy as np
+import yaml
+from flask import Flask, jsonify, request
+
+from . import auth, cli, dhan, settings, setup_cmd, synthetic
+
+app = Flask(__name__)
+UI = pathlib.Path(__file__).with_name("ui.html")
+CFG_PATH = None                # resolved in main(); see optionscan.settings
+_lock = threading.Lock()      # one scan at a time: Dhan allows 1 chain call / 3s
+
+# A per-process token, handed to the page and required back on every credentials
+# call. Without it any website the user has open could POST to this server:
+# a browser sends cross-origin requests to 127.0.0.1 happily, and this app has
+# no login. The token is readable only by a page served from this origin, which
+# the same-origin policy keeps a foreign site from fetching.
+_CSRF = secrets.token_urlsafe(32)
+_HOST = "127.0.0.1"
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+CRED_FIELDS = ("DHAN_CLIENT_ID", "DHAN_PIN", "DHAN_TOTP_SECRET", "DHAN_ACCESS_TOKEN")
+
+
+def _guard():
+    """None if the request may touch credentials, else a (json, status) refusal."""
+    if _HOST not in LOCAL_HOSTS:
+        return jsonify({"error": "credentials are editable only when the server is "
+                                 "bound to localhost; use an SSH tunnel"}), 403
+    sent = request.headers.get("X-Optionscan-Token", "")
+    if not secrets.compare_digest(sent, _CSRF):
+        return jsonify({"error": "bad or missing page token; reload the page"}), 403
+    return None
+
+
+def _cred_status():
+    """Which credentials exist, and where from. Never the values themselves."""
+    env_file = settings.load_env()
+    cache = auth.CACHE
+    return {
+        "fields": {k: bool(os.environ.get(k)) for k in CRED_FIELDS},
+        "env_file": str(settings.USER_DIR / ".env"),
+        "env_file_exists": (settings.USER_DIR / ".env").is_file(),
+        "loaded_from": str(env_file) if env_file else None,
+        "token_cached": cache.is_file(),
+    }
+
+
+@app.get("/api/credentials")
+def credentials_get():
+    bad = _guard()
+    return bad or jsonify(_cred_status())
+
+
+@app.post("/api/credentials")
+def credentials_put():
+    bad = _guard()
+    if bad:
+        return bad
+    body = request.get_json(force=True) or {}
+    values = {k: str(body.get(k, "") or "").strip() for k in CRED_FIELDS}
+    if not any(values.values()):
+        return jsonify({"error": "nothing to save"}), 400
+    cid = values["DHAN_CLIENT_ID"]
+    if cid and not cid.isdigit():
+        return jsonify({"error": "client id must be numeric"}), 400
+    # Keep whatever the user left blank rather than wiping it, so changing only
+    # the PIN does not silently delete the TOTP secret.
+    for k in CRED_FIELDS:
+        if not values[k] and os.environ.get(k):
+            values[k] = os.environ[k]
+    path = setup_cmd.write_env(values, settings.USER_DIR / ".env")
+    for k, v in values.items():
+        if v:
+            os.environ[k] = v
+        else:
+            os.environ.pop(k, None)
+    # The cached access token belongs to the old credentials; a stale one would
+    # be reused for up to 24h and fail against the new client id.
+    auth.CACHE.unlink(missing_ok=True)
+    return jsonify({"saved": str(path), **_cred_status()})
+
+
+@app.post("/api/credentials/test")
+def credentials_test():
+    bad = _guard()
+    if bad:
+        return bad
+    try:
+        token, cid = dhan.credentials()
+        c = _cfg()["market"]
+        expiries = dhan.expiry_list(c["dhan_scrip"], c["dhan_segment"])
+    except Exception as e:
+        return jsonify({"error": f"{type(e).__name__}: {e}"}), 400
+    return jsonify({"ok": True, "client_id": cid, "token_chars": len(token),
+                    "expiries": expiries[:5]})
+
+
+def _cfg():
+    return yaml.safe_load(settings.config_path(CFG_PATH).read_text(encoding="utf-8"))
+
+
+def _thin(x, n=240):
+    # 6 significant figures, not 6 decimal places: density values are around
+    # 5e-4, so rounding to a fixed number of decimals flattens the curve into a
+    # handful of steps.
+    idx = np.linspace(0, len(x) - 1, n).astype(int)
+    return [float(f"{float(v):.6g}") for v in np.asarray(x)[idx]]
+
+
+@app.get("/")
+def index():
+    # Explicit encoding: Path.read_text() defaults to the locale codepage, which
+    # on Windows is cp1252, so the UTF-8 rupee and multiplication signs in the
+    # page come back as mojibake while the header still claims utf-8.
+    page = UI.read_text(encoding="utf-8").replace("__CSRF__", _CSRF)
+    return page, 200, {"Content-Type": "text/html; charset=utf-8",
+                       "Cache-Control": "no-store"}
+
+
+@app.get("/api/expiries")
+def expiries():
+    if request.args.get("synthetic") == "true":
+        return jsonify({"expiries": ["synthetic"]})
+    try:
+        c = _cfg()["market"]
+        return jsonify({"expiries": dhan.expiry_list(c["dhan_scrip"], c["dhan_segment"])})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+
+
+DIRECTIONS = ("bullish", "bearish", "neutral")
+ACTIONS = ("buy", "sell")
+
+
+@app.post("/api/scan")
+def scan():
+    body = request.get_json(force=True)
+    # Validate at the boundary: an unknown direction simply matches no template,
+    # so without this the scan would return an empty list and the user would be
+    # told nothing passed the filters, which is not what went wrong.
+    target = None
+    if body.get("mode") == "range":
+        try:
+            target = cli.parse_range(str(body.get("range", "")))
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+    else:
+        if body.get("direction") not in DIRECTIONS:
+            return jsonify({"error": f"direction must be one of {', '.join(DIRECTIONS)}"}), 400
+        if body.get("action") not in ACTIONS:
+            return jsonify({"error": f"action must be one of {', '.join(ACTIONS)}"}), 400
+    if body.get("sort") is not None and body["sort"] not in cli.SORTS:
+        return jsonify({"error": f"sort must be one of {', '.join(cli.SORTS)}"}), 400
+    cfg = _cfg()
+    # One vrp, settled once and then used for the check, the scan and the reply.
+    # These were three separate expressions, so the number that was validated
+    # was not the number that ran: a body carrying "vrp": null passed the check
+    # as 0.0 and then reached float(None) inside the scan, which surfaced as a
+    # TypeError instead of a message the user can act on. Every numeric field
+    # from the body is cast here, at the boundary, for the same reason.
+    try:
+        vrp = cfg["model"]["vrp"] if body.get("vrp") is None else float(body["vrp"])
+        for key in ("min_pop", "min_credit_to_width", "top_n", "min_margin"):
+            if body.get(key) is not None:
+                cfg["scan"][key] = float(body[key])
+    except (TypeError, ValueError):
+        return jsonify({"error": "vrp, min_pop, min_credit_to_width, top_n and "
+                                 "min_margin must be numbers"}), 400
+    if not 0.0 <= vrp < 1.0:
+        return jsonify({"error": "vrp must be between 0 and 1"}), 400
+    if body.get("fills"):
+        cfg["fills"]["model"] = body["fills"]
+    try:
+        with _lock:
+            if body.get("synthetic"):
+                oc, spot = synthetic.build()
+                T, expiry = synthetic.TRUTH["T"], "synthetic"
+            else:
+                mk = cfg["market"]
+                expiry = body.get("expiry") or dhan.expiry_list(mk["dhan_scrip"], mk["dhan_segment"])[0]
+                oc, spot = dhan.option_chain(mk["dhan_scrip"], mk["dhan_segment"], expiry)
+                T = cli.year_fraction(expiry)
+            rows, forward, atm_vol, diag, dens = cli.run(
+                cfg, body.get("direction"), body.get("action"), oc, spot, T,
+                body.get("measure", cfg["model"]["measure"]), vrp,
+                target=target, sort=body.get("sort"))
+    except Exception as e:
+        return jsonify({"error": f"{type(e).__name__}: {e}"}), 400
+
+    lo, hi = dens.quantile(1e-3), dens.quantile(1 - 1e-3)
+    win = (dens.s >= lo) & (dens.s <= hi)
+    out = []
+    for i, r in enumerate(rows[: int(cfg["scan"]["top_n"])], 1):
+        out.append({
+            "rank": i, "name": r["name"],
+            "legs": [{"qty": l["qty"], "strike": l["strike"], "right": l["right"], "fill": l["fill"]}
+                     for l in sorted(r["legs"], key=lambda x: x["strike"])],
+            "pop": r["pop"], "ev": r["ev"], "ev_per_margin": r["ev_per_margin"],
+            "p_in_range": r.get("p_in_range"), "min_pnl_in_range": r.get("min_pnl_in_range"),
+            "max_profit": r["max_profit"], "max_loss": r["max_loss"], "cvar5": r["cvar5"],
+            "margin": r["margin"], "net_cashflow": r["net_cashflow"],
+            "credit_to_width": r["credit_to_width"], "entry_costs": r["entry_costs"],
+            "stt": r["cost_breakdown"]["stt"], "breakevens": r["breakevens"],
+            "greeks": r["greeks"], "pnl": _thin(r["pnl_curve"][win]),
+        })
+    return jsonify({
+        "meta": {
+            "expiry": expiry, "spot": spot, "forward": forward, "atm_vol": atm_vol,
+            "days": T * 365, "measure": dens.label,
+            "vrp": vrp,
+            "candidates": len(rows),
+            "parity_resid": diag["parity_max_resid"],
+            "martingale_err": diag["martingale_error_pts"],
+            "smile_strikes": diag["iv_strikes"], "dropped": diag["iv_strikes_dropped_noisy"],
+            "iv_vs_broker": diag["iv_vs_broker_max_abs"],
+            "mass_outside": diag["mass_outside_quoted_strikes"],
+            "sort": diag["sort"],
+            "range": list(target) if target else None,
+            "p_range": (dens.prob((dens.s >= target[0]) & (dens.s <= target[1]))
+                        if target else None),
+        },
+        "grid": _thin(dens.s[win]), "density": _thin(dens.q[win]),
+        "rows": out,
+    })
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Web UI for the NIFTY structure scanner.")
+    p.add_argument("--host", default="127.0.0.1", help="keep this local; tunnel over SSH instead")
+    p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--config", help="path to config.yaml; found automatically if omitted")
+    p.add_argument("--open", action="store_true", dest="open_browser",
+                   help="open the UI in the default browser once the server is up")
+    a = p.parse_args(argv)
+    global CFG_PATH, _HOST
+    _HOST = a.host
+    env = settings.load_env()
+    CFG_PATH = a.config
+    cfg_file = settings.config_path(CFG_PATH)
+    print(f"config  {cfg_file}")
+    print(f"env     {env or 'none found; using the shell environment'}")
+    if a.host not in ("127.0.0.1", "localhost"):
+        print("WARNING: this server has no login and holds your Dhan credentials.\n"
+              "         Binding beyond localhost exposes your account. Use an SSH tunnel.")
+    url = f"http://{a.host}:{a.port}"
+    print(f"scanner UI -> {url}")
+    if a.open_browser:
+        # Fires on a timer because app.run blocks. 1.2s is enough for the socket
+        # to be listening; the browser retries anyway if it is early.
+        threading.Timer(1.2, lambda: __import__("webbrowser").open(url)).start()
+    app.run(host=a.host, port=a.port, threaded=True)
+
+
+if __name__ == "__main__":
+    main()

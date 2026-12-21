@@ -1,0 +1,9 @@
+numpy
+scipy
+pandas
+pyyaml
+requests
+matplotlib
+flask
+pyotp
+pytest

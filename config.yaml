@@ -1,0 +1,172 @@
+# Every tunable lives here. No strike, vol, rate or charge is hardcoded in code.
+
+market:
+  underlying: NIFTY
+  dhan_scrip: 13            # UnderlyingScrip for NIFTY index
+  dhan_segment: IDX_I
+  lot_size: 75              # CHECK against Dhan instrument master before going live
+  strike_step: 50
+
+model:
+  atm_window: 0.03          # +/- fraction of spot used for the parity regression
+  min_smile_strikes: 8
+  max_iv_uncertainty: 0.0025  # vol-point precision a quote must pin down to enter
+                              # the smile fit. half-spread / vega > this -> dropped.
+  grid_sigma: 8.0           # density grid half-width in ATM standard deviations
+  grid_points: 4001
+  measure: real_world       # real_world | risk_neutral
+  vrp: 0.12                 # variance risk premium. CALIBRATE THIS - see README.
+                            # Under risk_neutral every structure has EV = 0 by
+                            # construction, so this number is the entire edge.
+
+liquidity:
+  min_oi: 1000
+  min_volume: 100
+  max_spread_pct: 0.15      # (ask - bid) / mid
+  max_abs_spread: 10.0
+
+fills:
+  model: touch              # touch = buy the ask, sell the bid (realistic)
+                            # mid    = optimistic, overstates EV by half the spread
+
+# NSE F&O statutory charges, verified 19 Dec 2026.
+# STT: Finance Act 2026, NSE/FATAX/73524 (31 Mar 2026), effective 1 Apr 2026.
+# Exchange charge incl IPFT: NSE/FA/73061 (27 Feb 2026), effective 1 Mar 2026.
+costs:
+  stt_sell_premium: 0.0015        # 0.15% of premium, sell side, was 0.10%
+  stt_exercise_intrinsic: 0.0015  # 0.15% of intrinsic on an exercised long, buyer pays
+  exchange_txn: 0.0003553         # Rs 3,553 per crore of premium, each side
+  stamp_duty_buy: 0.00003         # 0.003% of buy value
+  sebi_turnover: 0.000001         # Rs 10 per crore
+  gst: 0.18                       # on brokerage + exchange + SEBI only
+  brokerage_per_order: 20.0
+
+margin:
+  mode: max_loss            # NSE gives hedge benefit, so max loss is close for spreads
+  multiplier: 1.0
+
+scan:
+  band_sigma: 2.0           # anchor strikes searched, in ATM sigmas from the forward
+  widths: [100, 200, 300, 500]
+  min_margin: 2000.0        # below this the charges dominate; not a real trade
+  min_pop: 0.60
+  min_credit_to_width: 0.12 # rejects the far-OTM lottery spreads a POP rank loves.
+                            # With sort: pop this filter is the only thing standing
+                            # between the ranking and the furthest OTM spread on the
+                            # board. Do not lower it without reading README section 1.
+  min_ev: 0.0               # drop any structure whose expected value is below this.
+                            # Required when sort is pop: see the note in cli.run.
+                            # Real-world measure only; under risk_neutral every EV
+                            # is zero by construction and the floor would empty
+                            # the list. Set to -1e18 to see POP ranked unguarded.
+  sort: pop                 # pop | ev. pop ranks by probability of profit, ties
+                            # broken by EV per rupee of margin. ev ranks by EV per
+                            # rupee of margin, which is what README section 1 argues for.
+  require_range_cover: true # in --range mode, drop any structure that is not
+                            # profitable across the entire band you asked for
+  require_credit_in_range: true
+                            # in --range mode, keep only net-credit positions.
+                            # A range view is a time-decay trade. Turning this off
+                            # lets a POP rank return deep ITM debit spreads that
+                            # cover the band with a near-fixed payoff: high POP,
+                            # negative EV, tiny reward against full margin.
+  top_n: 10
+
+# Leg strikes are written as expressions over the anchors (a, b) and widths
+# (w1, w2) that the generator substitutes. Adding a structure is a config edit.
+structures:
+  bull_put_spread:
+    direction: bullish
+    action: sell
+    anchors: [a]
+    widths: [w1]
+    legs:
+      - {right: PE, qty: -1, strike: "a"}
+      - {right: PE, qty: 1,  strike: "a - w1"}
+
+  bull_call_spread:
+    direction: bullish
+    action: buy
+    anchors: [a]
+    widths: [w1]
+    legs:
+      - {right: CE, qty: 1,  strike: "a"}
+      - {right: CE, qty: -1, strike: "a + w1"}
+
+  call_backspread:
+    direction: bullish
+    action: buy
+    anchors: [a]
+    widths: [w1]
+    legs:
+      - {right: CE, qty: -1, strike: "a"}
+      - {right: CE, qty: 2,  strike: "a + w1"}
+
+  bear_call_spread:
+    direction: bearish
+    action: sell
+    anchors: [a]
+    widths: [w1]
+    legs:
+      - {right: CE, qty: -1, strike: "a"}
+      - {right: CE, qty: 1,  strike: "a + w1"}
+
+  bear_put_spread:
+    direction: bearish
+    action: buy
+    anchors: [a]
+    widths: [w1]
+    legs:
+      - {right: PE, qty: 1,  strike: "a"}
+      - {right: PE, qty: -1, strike: "a - w1"}
+
+  put_backspread:
+    direction: bearish
+    action: buy
+    anchors: [a]
+    widths: [w1]
+    legs:
+      - {right: PE, qty: -1, strike: "a"}
+      - {right: PE, qty: 2,  strike: "a - w1"}
+
+  iron_condor:
+    direction: neutral
+    action: sell
+    anchors: [a, b]
+    widths: [w1, w2]
+    constraints: ["a < b"]
+    legs:
+      - {right: PE, qty: 1,  strike: "a - w1"}
+      - {right: PE, qty: -1, strike: "a"}
+      - {right: CE, qty: -1, strike: "b"}
+      - {right: CE, qty: 1,  strike: "b + w2"}
+
+  iron_butterfly:
+    direction: neutral
+    action: sell
+    anchors: [a]
+    widths: [w1]
+    legs:
+      - {right: PE, qty: 1,  strike: "a - w1"}
+      - {right: PE, qty: -1, strike: "a"}
+      - {right: CE, qty: -1, strike: "a"}
+      - {right: CE, qty: 1,  strike: "a + w1"}
+
+  long_strangle:
+    direction: neutral
+    action: buy
+    anchors: [a, b]
+    widths: []
+    constraints: ["a < b"]
+    legs:
+      - {right: PE, qty: 1, strike: "a"}
+      - {right: CE, qty: 1, strike: "b"}
+
+  long_straddle:
+    direction: neutral
+    action: buy
+    anchors: [a]
+    widths: []
+    legs:
+      - {right: PE, qty: 1, strike: "a"}
+      - {right: CE, qty: 1, strike: "a"}

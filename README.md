@@ -1,2 +1,336 @@
-# option-chain-scanner-
-THIS SCANNER WILL PROVIDE THE USER WITH THE MOST OPTIMAL OPTION BASKET ON THE BASIS OF PROFIT PROBABILITY 
+# NIFTY hedged option structure scanner
+
+Pick a direction and whether you want to buy or sell. It reads the live Dhan
+option chain, extracts the market's own probability distribution for NIFTY at
+expiry, and ranks every hedged structure it can build by expected value.
+
+Every suggestion is defined-risk. No naked legs are ever produced.
+
+## Download and run it (Windows, no Python needed)
+
+1. Download `NIFTY-Option-Scanner.exe` from
+   [Releases](https://github.com/radhe1711/option-chain-scanner-/releases).
+2. Double-click it. A small console window opens with the address in it, and
+   your browser goes to the scanner by itself.
+3. Tick **Dry run, no broker** and press Scan. That works straight away, on a
+   generated chain, with no credentials and no account.
+4. For the live chain, open the credentials pane and enter your Dhan client id,
+   PIN and TOTP secret. They are written to `~/.optionscan/.env` on your own
+   machine, at mode 0600, and are sent nowhere but Dhan.
+
+Windows SmartScreen flags any unsigned executable. **More info -> Run anyway.**
+Nothing is hidden: the build runs on a GitHub Windows runner from
+[.github/workflows/build-windows.yml](.github/workflows/build-windows.yml), it
+runs the full test suite first, and the executable it attaches to the release is
+built from the tagged commit.
+
+Keep the console window open while you use the scanner. Closing it stops the
+server. Nothing is installed and nothing is left behind except the credential
+file you choose to save.
+
+## Run it
+
+```bash
+pip install -e .
+optionscan-setup                  # asks for the three Dhan values, once
+optionscan-ui --open              # opens http://127.0.0.1:8000
+```
+
+`pip install -r requirements.txt` and `python -m optionscan.app` still work and
+do the same thing. Installing the package additionally puts three commands on
+the PATH, and those commands find `config.yaml` without being run from this
+folder, which is what makes a desktop shortcut possible.
+
+| Command | What it does |
+|---|---|
+| `optionscan-setup` | Writes your Dhan credentials to `~/.optionscan/.env` at mode 0600 and copies `config.yaml` beside them. Run once. |
+| `optionscan-setup --check` | Tests the stored credentials against Dhan and fetches an expiry list. Writes nothing. |
+| `optionscan-ui` | The web UI. `--open` launches a browser, `--port` moves it. |
+| `optionscan` | The command-line scanner. |
+
+Config is looked for in the current directory, then `~/.optionscan`, then the
+installed package folder. Credentials are read from the environment first and
+from a `.env` file in those same places second, so an exported variable always
+beats the file.
+
+Tick **Dry run, no broker** to try the whole thing immediately with a generated
+chain and no credentials.
+
+### Desktop shortcut
+
+A shortcut can point straight at `optionscan-ui.exe` with the argument `--open`.
+On Windows:
+
+```powershell
+$exe = Join-Path (python -c "import sysconfig;print(sysconfig.get_path('scripts'))") 'optionscan-ui.exe'
+$s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'NIFTY Option Scanner.lnk'))
+$s.TargetPath = $exe; $s.Arguments = '--open'; $s.Save()
+```
+
+The window has your view on the left, the ranked table on the right, and a
+payoff chart with the probability distribution underneath it. Click any row to
+redraw the chart for that structure. The grey bar across the top is the
+calibration report; it turns amber when the fit is not trustworthy.
+
+The server binds to `127.0.0.1` on purpose. It holds your Dhan credentials and
+has no login of its own, so to reach it from elsewhere, tunnel:
+
+```bash
+ssh -N -L 8000:127.0.0.1:8000 you@your-server
+```
+
+Same engine from the command line, if you prefer it:
+
+```bash
+optionscan --direction bullish --action sell
+optionscan --direction neutral --action sell --plot payoff.png
+optionscan --direction bearish --action buy --synthetic
+```
+
+### Giving it a range instead of a direction
+
+A direction is not the only kind of view. `--range` takes the band you expect
+NIFTY to settle in and searches for the structure that earns its money from
+time decay inside it:
+
+```bash
+optionscan --range 24800-25200
+optionscan --range 24800-25200 --sort ev
+```
+
+Range mode differs from direction mode in four ways:
+
+- **No direction filter.** Every template in `config.yaml` is enumerated, not
+  just the ones tagged with one direction, because a band is not a direction.
+- **The anchor search is widened** to reach your band. A band outside
+  `scan.band_sigma` of the forward cannot otherwise be covered.
+- **Only net-credit positions are kept** (`scan.require_credit_in_range`). A
+  range view is a time-decay trade. Without this the ranking returns deep
+  in-the-money debit spreads whose payoff inside the band is nearly flat: they
+  "cover" the band, score a high probability of profit, and have a negative
+  expected value.
+- **Only structures profitable across the whole band survive**
+  (`scan.require_range_cover`). A structure that loses money inside the band
+  you named is not an answer to the question you asked, whatever its POP.
+
+Each row additionally reports the worst P&L anywhere inside the band and the
+probability the chain itself assigns to settling there.
+
+---
+
+## 1. Read this before you use the output
+
+**Ranking by probability of profit does not work.** It is the one thing you
+asked for and it is the one thing the scanner will not do by default.
+
+For a hedged structure, probability of profit and payoff size are two ends of
+the same stick. A 95% POP credit spread risks 19 to make 1. If the chain is
+fairly priced, *every* structure on it has an expected value of exactly zero.
+Ranking those by POP does not find the good one; it just returns the furthest
+out-of-the-money spread, every single time. That is the trade that pays small
+credits for months and then returns a year of them in one gap.
+
+This is not an opinion. `test_zero_ev_under_risk_neutral` runs ~50,000
+structures off a fairly priced chain and asserts that all of them have an
+expected value of zero. Run it yourself.
+
+**The default is now `sort: pop`, by request, and the above is why that is the
+wrong default.** `scan.sort` in `config.yaml` takes `pop` or `ev`; the UI has a
+**Rank by** switch. Two guards keep the POP ranking from being actively
+dangerous and should not be removed: `min_credit_to_width`, which rejects the
+far-OTM lottery spreads, and `min_ev: 0.0`, which drops any structure whose
+expected value is negative. Without the EV floor the POP ranking returns
+losing trades: it is just that they lose rarely.
+
+The cost of the choice, measured on the synthetic chain for the band
+24,800-25,200 and asserted in `test_pop_sort_costs_reward_against_ev_sort`:
+
+| Ranked by | POP | EV | EV/margin | Worst P&L inside the band | Breakevens |
+|---|---|---|---|---|---|
+| `pop` | 89.9% | ₹19 | 0.06% | ₹272 | 23,896 - 27,616 |
+| `ev` | 60.5% | ₹1,645 | 7.26% | ₹15,754 | 24,240 - 25,660 |
+
+The EV-ranked condor wraps its profit zone tightly around the requested band
+and earns 58 times as much inside it. The POP-ranked one buys its extra 29
+points of probability by giving that reward away. Both are defined-risk and
+both pass every filter. Switch to `ev` once you have seen this happen on your
+own chain.
+
+**Where the edge actually comes from.** Short premium makes money because
+implied volatility prints above the volatility that later gets realised. That
+is the variance risk premium, and `model.vrp` in `config.yaml` is the entire
+edge. Set it wrong and every number downstream is wrong. See section 4.
+
+---
+
+## 2. How it works
+
+| Step | What happens | Why it is done this way |
+|---|---|---|
+| Forward and discount | Regress `C - P` on strike across near-ATM strikes. Slope gives the discount factor, intercept gives the forward. | No risk-free rate is ever assumed. Both come out of the chain. |
+| Implied vols | Invert Black-76 on the out-of-the-money side. Drop any strike whose bid-ask cannot pin the vol to within `max_iv_uncertainty`. | Vega collapses in the wings, so a cheap option's spread can be worth several vol points. Those quotes carry no information. |
+| Smile | Monotone cubic fit of total variance against log-moneyness, continued linearly into the wings. | Total variance is what the pricing formula consumes. Linear wings keep the call curve smooth; a flat clamp puts a kink in it and the kink makes the density go negative. |
+| Distribution | Breeden-Litzenberger: `q(K) = (1/DF) d2C/dK2`. | The chain already contains the market's full distribution. Delta is not a probability. |
+| Real world | Shrink vol by the variance risk premium, keep the skew shape, leave the forward alone. | No equity drift is credited, so long-delta trades get no free flattery. |
+| Structures | Config-driven leg templates, strikes enumerated from the live chain. | Adding a structure is a `config.yaml` edit, not a code change. |
+| Hedge check | Net call quantity and net put quantity must both be ≥ 0. | A formal bounded-loss test on the payoff slope, not a whitelist of strategy names. |
+| Costs | STT, exchange, stamp, SEBI, GST, brokerage, and exercise STT. | See section 3. |
+
+Everything is stated in expiry-date rupees. Premium changes hands today and the
+payoff lands at expiry; the two are put on a common date before being added.
+
+## 3. Costs, including the one most tools miss
+
+Rates verified 19 Dec 2026 and held in `config.yaml`, with the circular
+references in comments. Re-check them; they move.
+
+- STT **0.15%** of premium on every sale. This rose from 0.10% on 1 April 2026
+  (Finance Act 2026, NSE/FATAX/73524). On far-OTM credit spreads it is a real
+  share of the credit.
+- NSE transaction charge ₹3,553 per crore of premium, each side (NSE/FA/73061).
+- Stamp duty 0.003% on buys, SEBI ₹10/crore, GST 18% on brokerage + exchange +
+  SEBI only.
+- **Exercise STT: 0.15% of intrinsic value on a long leg that finishes in the
+  money**, paid by the buyer. This is charged where the index settles, so it
+  sits inside the payoff curve, not as a flat deduction.
+
+That last one matters specifically to you. Holding a hedged spread to expiry is
+the whole point of not using a stop, and that is exactly when it is charged. It
+also means a "defined risk" spread is slightly worse than width-minus-credit in
+a deep move, because the charge grows with how far in the money your long wing
+finishes. You can see it as the downward slope on the loss side of the chart.
+
+## 4. Calibrate the variance risk premium before trading this
+
+`model.vrp: 0.12` is a placeholder. It is the one assumption the whole ranking
+rests on. Measure it from your own data:
+
+1. Take NIFTY ATM implied vol at the start of each expiry cycle over several
+   years. India VIX is a usable proxy.
+2. Compute the volatility that actually realised over that cycle from your
+   1-minute NIFTY history (close-to-close, annualised).
+3. `vrp = 1 - mean(realised / implied)`.
+
+Do this per expiry tenor; weeklies and monthlies differ. Re-measure yearly.
+
+Two warnings. The variance risk premium is **not constant** — it collapses and
+inverts in a crisis, which is exactly when a short condor is already losing. And
+it is a long-run average: a positive expected value tells you nothing about any
+single trade. Size by `cvar5`, not by POP.
+
+## 5. Credentials, and how to stop typing them daily
+
+**Dhan access tokens last 24 hours.** The 30-day tokens that older guides
+describe were withdrawn to meet exchange and SEBI rules. A daily refresh cannot
+be avoided, but it can be made fully hands-off — no browser, no typing.
+
+Setup, once:
+
+1. Log in at `web.dhan.co` → Profile → **DhanHQ Trading APIs**.
+2. **Enable TOTP** on the account. When the QR code is shown, copy the **base32
+   secret string** behind it, not just the scan. You need that raw secret.
+   Scan it into your authenticator app as well, so you keep normal access.
+3. Subscribe to the **Data API** if you have not. The trading API is free, but
+   the option chain is a Data API and carries a fee (about ₹499 + taxes per 30
+   days, auto-debited from the trading ledger). Confirm the current price in
+   your account — this scanner cannot run without it.
+4. Whitelist the **static IP** of the machine that will run this. Dhan allows an
+   IP change only once every seven days, so point it at your Hetzner box, not
+   your laptop.
+
+**Easiest route: the dashboard.** Open the UI and expand **Dhan credentials**
+in the left pane. Enter the client id, PIN and TOTP secret, press **Save**, then
+**Test**. They are written to `~/.optionscan/.env`, picked up by the running
+process without a restart, and never sent back to the page afterwards; the pane
+only ever reports which fields exist. Saving also deletes any cached access
+token, because a token issued to the previous client id would otherwise be
+reused for up to 24 hours.
+
+Three things protect that pane, and all three matter because this app has no
+login. It refuses any credentials request unless the server is bound to
+localhost. It requires a per-process token that is embedded in the page, so a
+website you happen to have open in another tab cannot drive the endpoint: a
+browser will send cross-origin POSTs to `127.0.0.1` quite happily, and the
+same-origin policy is what stops a foreign page reading the token. And the PIN,
+secret and token fields are cleared from the page as soon as a save succeeds.
+
+On Windows the 0600 mode is a no-op; NTFS inheritance applies instead, so the
+file is readable by anything running as you. That is the same exposure as an
+environment variable, and the IP whitelist in step 4 is what limits the damage.
+
+`optionscan-setup` does the same thing from a terminal. Or set these by hand and
+never touch them again:
+
+```bash
+export DHAN_CLIENT_ID=1000000001        # numeric client id
+export DHAN_PIN=1234                    # your Dhan PIN
+export DHAN_TOTP_SECRET=JBSWY3DP...     # the base32 secret from step 2
+```
+
+`optionscan/auth.py` generates the TOTP code locally with `pyotp`, calls
+`POST auth.dhan.co/app/generateAccessToken`, and caches the token in
+`~/.dhan/token.json` at mode 0600. It refreshes only when under 30 minutes
+remain, so a daily scan refreshes once a day by itself.
+
+For a one-off run you can skip all of it and export `DHAN_ACCESS_TOKEN` with a
+token pasted from the web portal. That takes priority over the TOTP path.
+
+**You do not need an API Key or a Redirect URL for this.** The API key is for
+Dhan's browser OAuth flow, which this software does not use. If you generate one
+anyway, the Redirect URL must be a complete URL with a scheme, no spaces and no
+trailing slash. For this app that is `http://127.0.0.1:8000/dhan/callback`.
+Leave Postback URL blank; it is for live order updates and Dhan ignores it when
+it points at localhost.
+
+**The security trade-off, stated plainly.** Client id + PIN + TOTP secret on one
+machine is full account access, and it collapses your two factors into one.
+Anyone who reads that machine can trade your account. Mitigate it: a dedicated
+server you alone reach, the IP whitelist from step 4, file mode 0600, never in a
+git repo, and a key rotation if the box is ever exposed. If you are not willing
+to accept that, use the pasted-token route and accept the daily paste.
+
+## 6. Proof
+
+```bash
+pytest tests/ -q        # 54 tests
+```
+
+The suite asserts, among others:
+
+- Put-call parity to 1e-9; implied vol round-trips to 1e-6.
+- Calibration recovers the forward to under 1 index point and the smile to
+  0.005 vol points on a chain built from a known smile.
+- The density integrates to 1 and its mean equals the forward exactly.
+- The density reprices every quoted strike to under 0.5 index points.
+- POP matches a 4,000,000-path Monte Carlo to 2e-3.
+- Every generated candidate passes the bounded-loss test; naked shorts and
+  short strangles are rejected.
+- **Expected value is zero for ~50,000 structures under the risk-neutral
+  measure**, and turns positive only when the variance risk premium is applied.
+  Measured worst case 0.37% of margin against a ~6.7% edge.
+
+Two bugs the suite caught, both of which would have corrupted the ranking
+rather than crashing anything, and both of which have regression tests:
+
+- **Date misalignment.** Premium received today was added to payoff received at
+  expiry. Bias of `(1/DF - 1)` × premium, about 0.5% of premium, roughly 3% of
+  margin. It scales with premium size, so it does not cancel in a ranking: it
+  silently rewarded whichever structure traded the most premium.
+- **Grid truncation.** The density grid was sized from the ATM vol, but index
+  skew puts the put wing near 28% against an ATM 13%, so ±8 ATM sigma was under
+  4 wing sigma. The left tail was clipped and renormalised away, under-pricing
+  low strikes by over 11 index points and producing EV errors up to 25% of
+  margin.
+
+## 7. Known limits
+
+- Hold-to-expiry only. No early exit, no gamma-scalping, no adjustment logic.
+- Margin is approximated by the worst case within a 1-in-10,000 range. NSE gives
+  hedge benefit on defined-risk spreads so this is close, but check the real
+  number in Dhan's margin calculator before sizing.
+- `market.lot_size` is a config value. Verify it against the Dhan instrument
+  master before going live; it has changed before.
+- One expiry per run. The chain endpoint allows one request per 3 seconds and
+  the client throttles to it.
+- The scanner ranks. It does not place orders, size positions, or manage them.
+- The web UI is single-user and has no login. Keep it on localhost.

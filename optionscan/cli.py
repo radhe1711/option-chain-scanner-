@@ -1,0 +1,258 @@
+"""One-shot scanner: give it a direction and buy/sell, get ranked hedged structures."""
+import argparse
+import datetime as dt
+import sys
+
+import numpy as np
+import yaml
+
+from . import chain, density, dhan, payoff, settings, structures, synthetic
+
+
+def year_fraction(expiry, now=None):
+    """Calendar-time to the 15:30 IST expiry settlement."""
+    now = now or dt.datetime.now()
+    exp = dt.datetime.strptime(expiry, "%Y-%m-%d").replace(hour=15, minute=30)
+    return max((exp - now).total_seconds() / (365.0 * 24 * 3600), 1.0 / (365 * 24))
+
+
+def calibrate(cfg, oc, spot, T):
+    df = chain.normalise(oc, spot)
+    forward, df_factor, parity = chain.forward_and_discount(df, cfg["model"]["atm_window"])
+    ivs, iv_diag = chain.strike_ivs(df, forward, df_factor, T,
+                                   cfg["model"]["max_iv_uncertainty"])
+    total_var, smile = chain.fit_smile(ivs, forward, T, cfg["model"]["min_smile_strikes"])
+    modelled = set(ivs.strike.astype(float))
+    return df, forward, df_factor, total_var, {**parity, **iv_diag, **smile, "modelled": modelled}
+
+
+SORTS = {
+    # Equal probability is broken by expected value per rupee of margin, so a
+    # tie between two structures with the same POP does not resolve arbitrarily.
+    "pop": lambda r: (r["pop"], r["ev_per_margin"]),
+    "ev": lambda r: (r["ev_per_margin"],),
+}
+
+
+def parse_range(text, spot=None):
+    """'24800-25400' or '24800:25400' -> (24800.0, 25400.0), lower bound first."""
+    for sep in ("-", ":", ".."):
+        if sep in text.replace(" ", ""):
+            a, _, b = text.replace(" ", "").partition(sep)
+            try:
+                lo, hi = float(a), float(b)
+            except ValueError:
+                break
+            if lo == hi:
+                raise ValueError("range bounds are equal; give a band, not a point")
+            return (min(lo, hi), max(lo, hi))
+    raise ValueError(f"could not read a range from {text!r}; use LOW-HIGH, e.g. 24800-25400")
+
+
+def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=None):
+    """Rank structures. `target` is an (lo, hi) index band instead of a direction.
+
+    In range mode no template is filtered by direction or buy/sell: a band is
+    not a direction, so everything is enumerated and the range-coverage test is
+    what selects. Structures that do not stay profitable across the whole band
+    are dropped when `scan.require_range_cover` is set, because a structure that
+    loses inside the user's own view is not an answer to it, whatever its POP.
+    """
+    df, forward, df_factor, tv_rn, diag = calibrate(cfg, oc, spot, T)
+    atm_vol = diag["atm_vol"]
+    tv = density.to_real_world(tv_rn, vrp) if measure == "real_world" else tv_rn
+    dens = density.build(tv, forward, df_factor, T, cfg["model"]["grid_sigma"],
+                         cfg["model"]["grid_points"], measure)
+    diag.update(dens.diagnostics)
+    diag["mass_outside_quoted_strikes"] = (
+        dens.prob(dens.s < df.strike.min()) + dens.prob(dens.s > df.strike.max()))
+
+    lot, scan = cfg["market"]["lot_size"], cfg["scan"]
+    if target is not None:
+        direction = action = None
+    sort = sort or scan.get("sort", "pop")
+    if sort not in SORTS:
+        raise ValueError(f"sort must be one of {', '.join(SORTS)}")
+    rows = []
+    for name, legs in structures.generate(cfg, df, forward, atm_vol, T, direction, action,
+                                          diag["modelled"], strike_window=target):
+        m = payoff.evaluate(legs, dens, lot, cfg["costs"], cfg["margin"], target=target)
+        if m["margin"] < scan["min_margin"]:
+            continue
+        if m["pop"] < scan["min_pop"]:
+            continue
+        if m["net_cashflow"] > 0 and m["credit_to_width"] < scan["min_credit_to_width"]:
+            continue
+        # Ranking by POP alone selects whichever structure has the widest profit
+        # zone, and the widest zone is bought by giving up reward. On a fairly
+        # priced chain that trade has an expected value at or below zero, so the
+        # POP rank hands back a position that loses money on average and merely
+        # loses it rarely. This floor is what keeps a POP ranking honest; it is
+        # not a view, it is the no-free-lunch condition.
+        #
+        # It is applied under the real-world measure only. Under the risk-neutral
+        # measure EV is zero for every fairly priced structure BY CONSTRUCTION,
+        # so the floor would empty the list rather than filter it, and would
+        # destroy the one diagnostic that proves the engine adds no phantom edge.
+        if measure == "real_world" and m["ev"] < scan.get("min_ev", 0.0):
+            continue
+        if target is not None:
+            # A range view is a time-decay trade, so the position must be a net
+            # credit. Without this, ranking a range by POP returns a deep
+            # in-the-money DEBIT spread: its payoff inside the band is nearly
+            # fixed, so it "covers" the band and scores a high POP while making
+            # a few hundred rupees against tens of thousands of margin and a
+            # NEGATIVE expected value. min_credit_to_width cannot catch it,
+            # because that filter only looks at positions taken for a credit.
+            if scan.get("require_credit_in_range", True) and m["net_cashflow"] <= 0:
+                continue
+            if scan.get("require_range_cover", True) and not m["covers_range"]:
+                continue
+        m["name"], m["legs"] = name, legs
+        m["greeks"] = payoff.net_greeks(legs, forward, tv, T, df_factor, lot)
+        rows.append(m)
+    rows.sort(key=SORTS[sort], reverse=True)
+    diag["sort"] = sort
+    diag["target"] = target
+    return rows, forward, atm_vol, diag, dens
+
+
+def fmt_legs(legs):
+    return "  ".join(f"{'+' if l['qty'] > 0 else ''}{l['qty']}x{int(l['strike'])}{l['right']}@{l['fill']:.2f}"
+                     for l in sorted(legs, key=lambda x: x["strike"]))
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Rank hedged NIFTY option structures by expected value.")
+    p.add_argument("--direction", choices=["bullish", "bearish", "neutral"],
+                   help="your view; use this with --action, or use --range instead")
+    p.add_argument("--action", choices=["buy", "sell"])
+    p.add_argument("--range", dest="rng", metavar="LOW-HIGH",
+                   help="target band instead of a direction, e.g. 24800-25400. "
+                        "Every template is searched and only structures profitable "
+                        "across the whole band are kept.")
+    p.add_argument("--sort", choices=["pop", "ev"],
+                   help="rank by probability of profit (default) or by EV per rupee of margin")
+    p.add_argument("--expiry", help="YYYY-MM-DD; defaults to the nearest Dhan expiry")
+    p.add_argument("--config", help="path to config.yaml; found automatically if omitted")
+    p.add_argument("--measure", choices=["real_world", "risk_neutral"])
+    p.add_argument("--vrp", type=float)
+    p.add_argument("--top", type=int)
+    p.add_argument("--synthetic", action="store_true", help="dry run on a generated chain")
+    p.add_argument("--plot", metavar="PNG", help="write the payoff chart of the top pick")
+    a = p.parse_args(argv)
+    if a.rng:
+        if a.direction or a.action:
+            p.error("--range replaces --direction/--action; give one or the other")
+        target = parse_range(a.rng)
+    else:
+        if not (a.direction and a.action):
+            p.error("give --direction with --action, or --range LOW-HIGH")
+        target = None
+
+    settings.load_env()
+    cfg = yaml.safe_load(settings.config_path(a.config).read_text(encoding="utf-8"))
+    measure = a.measure or cfg["model"]["measure"]
+    vrp = cfg["model"]["vrp"] if a.vrp is None else a.vrp
+    top = a.top or cfg["scan"]["top_n"]
+
+    if a.synthetic:
+        oc, spot = synthetic.build()
+        T, expiry = synthetic.TRUTH["T"], "synthetic"
+    else:
+        mk = cfg["market"]
+        expiry = a.expiry or dhan.expiry_list(mk["dhan_scrip"], mk["dhan_segment"])[0]
+        oc, spot = dhan.option_chain(mk["dhan_scrip"], mk["dhan_segment"], expiry)
+        T = year_fraction(expiry)
+
+    rows, forward, atm_vol, diag, dens = run(cfg, a.direction, a.action, oc, spot, T, measure,
+                                             vrp, target=target, sort=a.sort)
+
+    print(f"\n{cfg['market']['underlying']}  expiry {expiry}   spot {spot:.2f}   "
+          f"forward {forward:.2f}   ATM IV {atm_vol*100:.2f}%   T {T*365:.2f}d")
+    view = f"range {target[0]:,.0f}-{target[1]:,.0f}" if target else f"{a.direction} {a.action}"
+    print(f"view {view}   measure {measure}" + (f"   vrp {vrp:.0%}" if measure == 'real_world' else "")
+          + f"   ranked by {diag['sort']}")
+    if target:
+        p_in = dens.prob((dens.s >= target[0]) & (dens.s <= target[1]))
+        print(f"the chain itself puts {p_in:.1%} probability on NIFTY settling inside that band")
+    print(f"calibration: parity resid {diag['parity_max_resid']:.3f} pts   "
+          f"martingale err {diag['martingale_error_pts']:+.4f} pts   "
+          f"smile strikes {diag['iv_strikes']} (+{diag['iv_strikes_dropped_noisy']} dropped noisy)   "
+          f"broker-vs-own IV max {diag['iv_vs_broker_max_abs']*100:.2f} vol pts   "
+          f"clipped neg mass {diag['negative_mass_clipped']:.2e}   "
+          f"mass beyond quoted strikes {diag['mass_outside_quoted_strikes']:.2%}")
+
+    if measure == "risk_neutral":
+        print("\nNOTE: under the risk-neutral measure every fairly priced structure has EV ~ 0.\n"
+              "      This mode is a diagnostic. Do not trade the ranking it produces.")
+    if not rows:
+        if target:
+            print("\nNo structure stays profitable across that whole band. Narrow the range,\n"
+                  "lower min_pop / min_credit_to_width in config.yaml, or set\n"
+                  "scan.require_range_cover: false to rank by POP without the coverage test.\n")
+        else:
+            print("\nNothing passed the filters. Loosen min_pop or min_credit_to_width in config.yaml.\n")
+        return 1
+
+    hdr = f"{'#':>2} {'structure':<18} {'POP':>6} {'EV':>9} {'EV/marg':>8} {'maxP':>8} {'maxL':>9} {'CVaR5':>9} {'margin':>9} {'delta':>7} {'theta/d':>8}"
+    print("\n" + hdr + "\n" + "-" * len(hdr))
+    for i, r in enumerate(rows[:top], 1):
+        g = r["greeks"]
+        print(f"{i:>2} {r['name']:<18} {r['pop']:>6.1%} {r['ev']:>9,.0f} {r['ev_per_margin']:>8.2%} "
+              f"{r['max_profit']:>8,.0f} {r['max_loss']:>9,.0f} {r['cvar5']:>9,.0f} {r['margin']:>9,.0f} "
+              f"{g['delta']:>7.1f} {g['theta']:>8,.0f}")
+        print(f"   {fmt_legs(r['legs'])}")
+        print(f"   breakevens {', '.join(f'{b:,.0f}' for b in r['breakevens']) or 'none'}"
+              f"   entry costs {r['entry_costs']:,.0f} (STT {r['cost_breakdown']['stt']:,.0f})")
+        if target:
+            print(f"   inside the band: worst P&L {r['min_pnl_in_range']:,.0f}, "
+                  f"band probability {r['p_in_range']:.1%}")
+
+    if a.plot:
+        _plot(rows[0], dens, a.plot, cfg)
+        print(f"\npayoff chart -> {a.plot}")
+    print()
+    return 0
+
+
+def _plot(row, dens, path, cfg):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    fig, (ax, ax2) = plt.subplots(2, 1, figsize=(10, 7), sharex=True,
+                                  gridspec_kw={"height_ratios": [2, 1]})
+    s, pnl = dens.s, row["pnl_curve"]
+    ax.plot(s, pnl, lw=1.8, color="#1b5e20")
+    ax.fill_between(s, 0, pnl, where=pnl >= 0, color="#1b5e20", alpha=0.18)
+    ax.fill_between(s, 0, pnl, where=pnl < 0, color="#b71c1c", alpha=0.18)
+    ax.axhline(0, color="k", lw=0.8)
+    ax.axvline(dens.forward, color="#555", ls="--", lw=0.9, label=f"forward {dens.forward:,.0f}")
+    for b in row["breakevens"]:
+        ax.axvline(b, color="#ef6c00", ls=":", lw=1.0)
+    ax.set_title(f"{row['name']}  |  POP {row['pop']:.1%}  EV {row['ev']:,.0f}  "
+                 f"max loss {row['max_loss']:,.0f}  ({dens.label})")
+    ax.set_ylabel("net P&L, rupees")
+    ax.legend(loc="best", fontsize=8)
+    ax.grid(alpha=0.25)
+    ax2.plot(s, dens.q, lw=1.2, color="#283593")
+    ax2.fill_between(s, 0, dens.q, color="#283593", alpha=0.15)
+    ax2.set_ylabel("density")
+    ax2.set_xlabel("NIFTY at expiry")
+    ax2.grid(alpha=0.25)
+    lo, hi = dens.quantile(0.001), dens.quantile(0.999)
+    ax2.set_xlim(lo, hi)
+    fig.tight_layout()
+    fig.savefig(path, dpi=130)
+
+
+if __name__ == "__main__":
+    # The engine raises RuntimeError for anything the user can act on (missing
+    # credentials, a Dhan error, a rate limit). Turn it into an exit message
+    # here rather than in the library: app.py needs to catch it and answer the
+    # request, and a SystemExit raised in a Flask worker kills the connection
+    # without a reply, because except Exception does not see BaseException.
+    try:
+        sys.exit(main())
+    except RuntimeError as e:
+        sys.exit(str(e))
