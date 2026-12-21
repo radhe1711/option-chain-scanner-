@@ -123,6 +123,18 @@ def test_minutes_left(hhmm, want):
     assert momentum.minutes_left(now) == pytest.approx(want)
 
 
+def test_a_scan_after_the_close_rolls_to_the_next_session(monkeypatch):
+    """Zero minutes left is honest but a table of zeros reads as a broken scan."""
+    monkeypatch.setattr(momentum, "minutes_left", lambda *a, **k: 0.0)
+    oc, spot = synthetic.build()
+    rows, fwd, atm_vol, diag, dens = cli.run(
+        CFG, "neutral", "sell", oc, spot, T_["T"], "real_world", CFG["model"]["vrp"])
+    mo = diag["momentum"]
+    assert mo["next_session"] is True
+    assert mo["minutes_left"] == momentum.SESSION_MINUTES
+    assert mo["sigma_session"] > 0
+
+
 def test_levels_are_asymmetric_in_points_and_bracket_spot():
     """A log move of m is spot*(e^m - 1) up and spot*(1 - e^-m) down. Using one
     figure for both would misplace the lower level, which is the one a put
@@ -139,7 +151,10 @@ def test_levels_are_asymmetric_in_points_and_bracket_spot():
 
 # --- wired into the scan -------------------------------------------------
 
-def test_scan_reports_momentum_without_being_asked():
+def test_scan_reports_momentum_without_being_asked(monkeypatch):
+    # Pinned: this asserted sigma_session > 0 against the real clock and so
+    # failed outside market hours, when zero minutes genuinely remain.
+    monkeypatch.setattr(momentum, "minutes_left", lambda *a, **k: 200.0)
     oc, spot = synthetic.build()
     rows, fwd, atm_vol, diag, dens = cli.run(
         CFG, "neutral", "sell", oc, spot, T_["T"], "real_world", CFG["model"]["vrp"])
@@ -147,6 +162,7 @@ def test_scan_reports_momentum_without_being_asked():
     assert 0 < mo["sigma_session"] < mo["sigma_expiry"]   # a day is less than a month
     assert len(mo["session"]) == len(mo["expiry"]) == 4
     assert mo["session_range_pts"] > 0
+    assert mo["next_session"] is False
 
 
 def test_auto_range_comes_from_the_density():
@@ -165,7 +181,8 @@ def test_auto_range_comes_from_the_density():
         assert r["covers_range"] and r["min_pnl_in_range"] > 0 and r["net_cashflow"] > 0
 
 
-def test_webapp_accepts_auto_range():
+def test_webapp_accepts_auto_range(monkeypatch):
+    monkeypatch.setattr(momentum, "minutes_left", lambda *a, **k: 200.0)
     from optionscan import app as webapp
     r = webapp.app.test_client().post("/api/scan", json={
         "mode": "range", "range": "auto", "synthetic": True, "top_n": 2})

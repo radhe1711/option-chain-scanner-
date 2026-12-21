@@ -47,10 +47,23 @@ def forward_and_discount(df, atm_window):
     This is why no risk-free rate has to be assumed anywhere in the model.
     """
     spot = df.attrs["spot"]
-    d = df.dropna(subset=["ce_mid", "pe_mid"]).copy()
-    d = d[(d.strike > spot * (1 - atm_window)) & (d.strike < spot * (1 + atm_window))]
+    both = df.dropna(subset=["ce_mid", "pe_mid"]).copy()
+    # The window is widened until it holds enough strikes, because a fixed
+    # fraction of spot is a different number of STRIKES on every instrument:
+    # 3% of NIFTY at 25,000 is fifteen 50-point strikes, but 3% of a 320-rupee
+    # stock on a 5-rupee grid is two, and the regression then has nothing to
+    # fit. Parity holds exactly at every strike, so widening costs no accuracy;
+    # the window exists only to stay where both sides are quoted.
+    used, d = atm_window, both.iloc[:0]
+    for w in (atm_window, atm_window * 2, atm_window * 4, atm_window * 8):
+        used = w
+        d = both[(both.strike > spot * (1 - w)) & (both.strike < spot * (1 + w))]
+        if len(d) >= 6:
+            break
     if len(d) < 4:
-        raise ValueError(f"only {len(d)} two-sided strikes near spot; chain too thin to calibrate")
+        raise ValueError(
+            f"only {len(d)} two-sided strikes within {used:.1%} of spot; "
+            "chain too thin to calibrate")
     y = (d.ce_mid - d.pe_mid).to_numpy()
     k = d.strike.to_numpy()
     slope, intercept = np.polyfit(k, y, 1)
@@ -59,10 +72,12 @@ def forward_and_discount(df, atm_window):
     df_factor = float(-slope)
     forward = float(intercept / df_factor)
     resid = float(np.max(np.abs(y - (slope * k + intercept))))
-    return forward, df_factor, {"parity_max_resid": resid, "strikes_used": len(d)}
+    return forward, df_factor, {"parity_max_resid": resid, "strikes_used": len(d),
+                               "atm_window_used": used}
 
 
-def strike_ivs(df, forward, df_factor, T, max_iv_uncertainty):
+def strike_ivs(df, forward, df_factor, T, max_iv_uncertainty,
+               max_iv_uncertainty_rel=None):
     """One IV per strike, taken from the out-of-the-money side, then filtered by
     how precisely the quote actually pins the volatility down.
 
@@ -97,9 +112,21 @@ def strike_ivs(df, forward, df_factor, T, max_iv_uncertainty):
                     "vol": r.ce_vol if right == "CE" else r.pe_vol})
     s = pd.DataFrame(out).dropna(subset=["iv"])
     n_raw = len(s)
-    s = s[s.iv_uncertainty <= max_iv_uncertainty]
+    # The cut is expressed relative to the instrument's own volatility when
+    # max_iv_uncertainty_rel is given. An absolute 0.25 vol points is a sensible
+    # bar at NIFTY's 13% and an impossible one for a stock at 32%, where the same
+    # quote quality pins vol less tightly in absolute terms -- so a fixed cut
+    # empties the smile fit and the scan dies on "N usable IVs, need 8". The
+    # provisional ATM vol is the median of the raw inversions, which is robust to
+    # the wing quotes this filter exists to remove.
+    cut = max_iv_uncertainty
+    if max_iv_uncertainty_rel:
+        atm_guess = float(s.iv.median()) if len(s) else 0.0
+        cut = max(cut, max_iv_uncertainty_rel * atm_guess)
+    s = s[s.iv_uncertainty <= cut]
     both = s.dropna(subset=["iv_broker"])
     diag = {"iv_strikes": len(s), "iv_strikes_dropped_noisy": n_raw - len(s),
+            "iv_uncertainty_cut": cut,
             "iv_vs_broker_max_abs": float((both.iv - both.iv_broker).abs().max()) if len(both) else float("nan")}
     return s, diag
 

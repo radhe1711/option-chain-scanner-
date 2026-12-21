@@ -6,10 +6,43 @@ import numpy as np
 from .payoff import fill_price, is_defined_risk
 
 
+_CODE = {}
+
+
 def _eval(expr, scope):
     # config.yaml is user-owned and sits at the same trust level as the code,
-    # so a builtins-free eval is the whole expression parser.
-    return float(eval(expr, {"__builtins__": {}}, dict(scope)))
+    # so a builtins-free eval is the whole expression parser. The expressions
+    # are a fixed handful, so they are compiled once rather than re-parsed on
+    # every one of several hundred thousand substitutions.
+    code = _CODE.get(expr)
+    if code is None:
+        code = _CODE[expr] = compile(expr, "<config.yaml>", "eval")
+    return float(eval(code, {"__builtins__": {}}, dict(scope)))
+
+
+def widths(scan, forward, atm_vol, T, step):
+    """The width ladder to search, in index points.
+
+    A fixed ladder in points cannot serve two instruments at once: 100 points
+    is two strikes on NIFTY and ten on a 300-rupee stock, and on NIFTY itself
+    it is a wide spread at 11% vol and a narrow one at 27%. So widths are
+    given in units of the one-sigma move to expiry and snapped onto the
+    strike grid, which makes the same config work for every underlying and
+    widen or tighten with volatility.
+
+    `scan.widths`, if set, overrides this with absolute points, so a
+    config.yaml written before this existed still behaves as it did.
+    """
+    fixed = scan.get("widths")
+    if fixed:
+        return sorted({float(w) for w in fixed if float(w) > 0})
+    sigma_move = forward * atm_vol * np.sqrt(T)
+    out = set()
+    for f in scan.get("width_sigmas") or [0.25, 0.5, 1.0, 1.5, 2.0]:
+        w = round(sigma_move * float(f) / step) * step
+        if w >= step:
+            out.add(float(w))
+    return sorted(out) or [float(step)]
 
 
 def tradeable(df, right, liq):
@@ -45,6 +78,7 @@ def generate(cfg, df, forward, atm_vol, T, direction, action, modelled=None,
     +/- band_sigma of the forward cannot be covered by any anchor inside it.
     """
     scan, liq = cfg["scan"], cfg["liquidity"]
+    ladder = widths(scan, forward, atm_vol, T, float(cfg["market"]["strike_step"]))
     band = cfg["scan"]["band_sigma"] * atm_vol * np.sqrt(T)
     lo, hi = forward * np.exp(-band), forward * np.exp(band)
     if strike_window is not None:
@@ -53,7 +87,9 @@ def generate(cfg, df, forward, atm_vol, T, direction, action, modelled=None,
     ok_strikes = {r: tradeable(df, r, liq) for r in ("CE", "PE")}
     if modelled is not None:
         ok_strikes = {r: v & set(modelled) for r, v in ok_strikes.items()}
-    rows = {float(r.strike): r for _, r in df.iterrows()}
+    # Plain dicts, not Series: fill_price reads three fields per leg and a
+    # Series lookup is an order of magnitude dearer than a dict one.
+    rows = {float(r["strike"]): r for r in df.to_dict("records")}
     seen = set()
 
     for name, tpl in cfg["structures"].items():
@@ -63,7 +99,7 @@ def generate(cfg, df, forward, atm_vol, T, direction, action, modelled=None,
             continue
         a_names, w_names = tpl.get("anchors", []), tpl.get("widths", [])
         for a_vals in itertools.product(anchors_pool, repeat=len(a_names)):
-            for w_vals in itertools.product(scan["widths"], repeat=len(w_names)):
+            for w_vals in itertools.product(ladder, repeat=len(w_names)):
                 scope = dict(zip(a_names, a_vals)) | dict(zip(w_names, w_vals))
                 if any(not _eval(c, scope) for c in tpl.get("constraints", [])):
                     continue

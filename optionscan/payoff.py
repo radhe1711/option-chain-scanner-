@@ -80,7 +80,7 @@ def net_greeks(legs, forward, total_var, T, df_factor, lot):
     return agg
 
 
-def evaluate(legs, dens, lot, cost_cfg, margin_cfg, target=None):
+def evaluate(legs, dens, lot, cost_cfg, margin_cfg, target=None, tails=True):
     """Metrics for one structure. `target` is an optional (lo, hi) index band.
 
     When given, three extra fields are reported: the probability the index
@@ -103,13 +103,19 @@ def evaluate(legs, dens, lot, cost_cfg, margin_cfg, target=None):
     max_profit = float(pnl[win].max())
     margin = abs(max_loss) * margin_cfg["multiplier"]
 
-    order = np.argsort(pnl)
-    w = dens.q[order] * dens.ds
-    cum = np.cumsum(w)
-    tail = cum <= 0.05
-    if not tail.any():
-        tail[0] = True
-    cvar5 = float(np.sum(pnl[order][tail] * w[tail]) / np.sum(w[tail]))
+    # CVaR and the breakeven points are reported, never filtered on, so they
+    # are skipped while ranking and filled in afterwards for the handful of
+    # rows actually shown. The argsort alone was a third of a scan: it ran on
+    # every one of ~100,000 candidates to serve the ten that get printed.
+    cvar5 = float("nan")
+    if tails:
+        order = np.argsort(pnl)
+        w = dens.q[order] * dens.ds
+        cum = np.cumsum(w)
+        tail = cum <= 0.05
+        if not tail.any():
+            tail[0] = True
+        cvar5 = float(np.sum(pnl[order][tail] * w[tail]) / np.sum(w[tail]))
 
     credit = net_cashflow(legs, lot)
     span = credit + abs(max_loss)
@@ -143,6 +149,6 @@ def evaluate(legs, dens, lot, cost_cfg, margin_cfg, target=None):
         "cvar5": cvar5,
         "entry_costs": entry,
         "cost_breakdown": breakdown,
-        "breakevens": breakevens(dens.s, pnl),
+        "breakevens": breakevens(dens.s, pnl) if tails else [],
         "pnl_curve": pnl,
     }

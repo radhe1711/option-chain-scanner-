@@ -118,6 +118,43 @@ probability the chain itself assigns to settling there.
 
 ---
 
+## 0a. Indices and stocks
+
+Pick **Index** or **Stock** at the top of the sidebar, or pass `--instrument`:
+
+```bash
+optionscan --instrument BANKNIFTY --direction neutral --action sell
+optionscan -i RELIANCE --range auto
+```
+
+Seven indices work with no download, from `config.yaml`: NIFTY, BANKNIFTY,
+FINNIFTY, MIDCPNIFTY, NIFTYNXT50, SENSEX, BANKEX. Any of the **218 NSE F&O
+stocks** resolves by symbol from Dhan's published instrument master, which is
+cached for a week in `~/.optionscan/instruments.json`. The range calculator
+still defaults to NIFTY.
+
+**The lot size now comes from that master, and this matters.** The old config
+hardcoded `lot_size: 75` with a note to check it. The master says NIFTY's lot
+is **65**, and it has been 25 and 75 before that. A wrong lot does not break a
+scan: it silently multiplies every rupee of expected value, margin, loss and
+charges by the ratio of the error. Strike step is taken from the live chain,
+which is better still, because that is the grid the quotes are actually on.
+
+Three things had to stop being NIFTY-shaped for a stock to scan at all:
+
+| Was | Now | Why |
+|---|---|---|
+| `widths: [100, 200, 300, 500]` | `width_sigmas: [0.1 … 1.0]` | 100 points is two strikes on NIFTY and ten on a 300-rupee stock. Widths are now multiples of the one-sigma move, snapped to the grid, so one setting fits every underlying and widens with volatility. On NIFTY at 13.5% these come out as 100/200/300/500/750/950 — the old ladder, extended. |
+| `atm_window: 0.03` fixed | widened until the fit has strikes | 3% of NIFTY is fifteen strikes; 3% of a 320-rupee stock on a 5-rupee grid is two, and the parity regression died with "chain too thin to calibrate". Parity holds exactly at every strike, so widening costs no accuracy. |
+| `max_iv_uncertainty: 0.0025` | plus `max_iv_uncertainty_rel: 0.02` | 0.25 vol points absolute is a fair bar at NIFTY's 13% vol and an impossible one for a stock at 32%, where the same quote quality pins vol less tightly in absolute terms. The looser of the two wins, and 0.02 x 13.5% reproduces what NIFTY already had. |
+
+The search also got wider: **105,628 distinct candidates on NIFTY, up from
+52,389**, including two new shapes (broken-wing put and call butterflies). Every
+one of them is still checked by `is_defined_risk`, so nothing unhedged can enter
+the ranking whatever is added to `config.yaml`.
+
+---
+
 ## 1. Read this before you use the output
 
 **Ranking by probability of profit does not work.** It is the one thing you

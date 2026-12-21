@@ -46,12 +46,32 @@ tbody tr.on{background:#132033;box-shadow:inset 2px 0 0 var(--blu)}
 .hint{color:var(--dim);font-size:12px;padding:30px;text-align:center}
 </style></head><body>
 
-<div class="top"><h1>NIFTY Hedged Structure Scanner</h1>
+<div class="top"><h1>Hedged Structure Scanner</h1>
+  <span class="tag">indices and stocks</span>
   <span class="tag">direction or range</span>
   <span class="tag">defined risk only</span></div>
 
 <div class="wrap">
 <div class="side">
+  <label>Scan an</label>
+  <div class="seg" id="kind">
+    <button data-v="index" class="on">Index</button>
+    <button data-v="stock">Stock</button></div>
+
+  <div id="idxBox">
+    <label>Index</label>
+    <select id="idxPick"><option>NIFTY</option></select>
+  </div>
+  <div id="stkBox" style="display:none">
+    <label>Stock symbol</label>
+    <input id="stkPick" type="text" list="stkList" autocomplete="off"
+           placeholder="RELIANCE" spellcheck="false">
+    <datalist id="stkList"></datalist>
+    <div class="hint" style="padding:6px 0 0;font-size:12px;text-align:left">
+      Any of the 218 NSE F&amp;O stocks, by symbol. Lot size and strike step come
+      from Dhan's instrument master, not from a constant.</div>
+  </div>
+
   <label>My view is a</label>
   <div class="seg" id="mode">
     <button data-v="direction" class="on">Direction</button>
@@ -138,16 +158,25 @@ tbody tr.on{background:#132033;box-shadow:inset 2px 0 0 var(--blu)}
 
 <script>
 const $=s=>document.querySelector(s), pick={mode:'direction',dir:'bullish',act:'sell',
-  meas:'real_world',fills:'touch',sort:'pop',rsrc:'auto'};
+  meas:'real_world',fills:'touch',sort:'pop',rsrc:'auto',kind:'index'};
 for(const [id,key] of [['mode','mode'],['dir','dir'],['act','act'],['meas','meas'],
-                       ['fills','fills'],['sort','sort'],['rsrc','rsrc']])
+                       ['fills','fills'],['sort','sort'],['rsrc','rsrc'],['kind','kind']])
   $('#'+id).onclick=e=>{ if(e.target.tagName!=='BUTTON')return;
     [...e.currentTarget.children].forEach(b=>b.classList.toggle('on',b===e.target));
     pick[key]=e.target.dataset.v;
     if(key==='meas') $('#vrpBox').style.display = pick.meas==='real_world'?'':'none';
     if(key==='mode'){ $('#dirBox').style.display = pick.mode==='direction'?'':'none';
                       $('#rangeBox').style.display = pick.mode==='range'?'':'none'; }
-    if(key==='rsrc') $('#rmanual').style.display = pick.rsrc==='manual'?'':'none'; };
+    if(key==='rsrc') $('#rmanual').style.display = pick.rsrc==='manual'?'':'none';
+    if(key==='kind'){ $('#idxBox').style.display = pick.kind==='index'?'':'none';
+                      $('#stkBox').style.display = pick.kind==='stock'?'':'none';
+                      expiries(); } };
+
+// The instrument the scan runs on: the dropdown for an index, the box for a stock.
+function instrument(){
+  return pick.kind==='index' ? $('#idxPick').value
+                             : ($('#stkPick').value||'').trim().toUpperCase();
+}
 
 const CSRF='__CSRF__';
 const credHeaders={'Content-Type':'application/json','X-Optionscan-Token':CSRF};
@@ -196,14 +225,40 @@ $('#credTest').onclick=async()=>{
 const inr=n=>(n<0?'-':'')+'₹'+Math.abs(Math.round(n)).toLocaleString('en-IN');
 const sgn=n=>`<span class="${n>=0?'pos':'neg'}">${inr(n)}</span>`;
 
+async function loadInstruments(){
+  try{
+    const r=await (await fetch('/api/instruments')).json();
+    $('#idxPick').innerHTML=(r.indices||['NIFTY']).map(n=>`<option>${n}</option>`).join('');
+    $('#idxPick').value=r.default||'NIFTY';
+  }catch(e){}
+}
+// Stock names come from a 29 MB master, so the list is fetched per prefix
+// rather than shipped to the page in full.
+let stkTimer=null;
+function stockSuggest(){
+  clearTimeout(stkTimer);
+  stkTimer=setTimeout(async()=>{
+    const q=($('#stkPick').value||'').trim();
+    if(q.length<1) return;
+    try{ const r=await (await fetch('/api/instruments?q='+encodeURIComponent(q))).json();
+      $('#stkList').innerHTML=(r.instruments||[]).map(n=>`<option value="${n}">`).join('');
+    }catch(e){}
+  },180);
+}
+
 async function expiries(){
   const s=$('#expiry');
-  try{ const r=await (await fetch('/api/expiries?synthetic='+$('#syn').checked)).json();
+  try{ const r=await (await fetch('/api/expiries?synthetic='+$('#syn').checked
+        +'&instrument='+encodeURIComponent(instrument()))).json();
     s.innerHTML=(r.expiries||[]).map(e=>`<option>${e}</option>`).join('')
       || `<option>${r.error?'unavailable':'none'}</option>`;
   }catch{ s.innerHTML='<option>unavailable</option>'; }
 }
-$('#syn').onchange=expiries; expiries();
+$('#syn').onchange=expiries;
+$('#stkPick').addEventListener('input',stockSuggest);
+$('#stkPick').addEventListener('change',expiries);
+$('#idxPick').addEventListener('change',expiries);
+loadInstruments().then(expiries);
 
 let DATA=null;
 $('#go').onclick=async()=>{
@@ -214,6 +269,7 @@ $('#go').onclick=async()=>{
   $('#out').innerHTML='<div class="card hint">Scanning the chain…</div>';
   try{
     const payload={mode:pick.mode,measure:pick.meas,fills:pick.fills,sort:pick.sort,
+      instrument:instrument(),
       expiry:$('#expiry').value,vrp:+$('#vrp').value,min_pop:+$('#minpop').value,
       top_n:+$('#top').value,synthetic:$('#syn').checked};
     if(pick.mode==='range'){
@@ -239,6 +295,8 @@ function render(d){
   const m=d.meta, pc=n=>(n*100).toFixed(1)+'%';
   const risky = m.mass_outside>0.02 || Math.abs(m.martingale_err)>2;
   $('#meta').innerHTML=`<div class="meta ${risky?'warn':''}">
+    <span><b>${m.instrument}</b> (${m.kind})</span>
+    <span>lot <b>${m.lot_size}</b></span><span>strike step ${m.strike_step}</span>
     <span>expiry <b>${m.expiry}</b></span><span>spot <b>${m.spot.toFixed(2)}</b></span>
     <span>forward <b>${m.forward.toFixed(2)}</b></span><span>ATM IV <b>${pc(m.atm_vol)}</b></span>
     <span><b>${m.days.toFixed(1)}</b>d left</span><span>measure <b>${m.measure}</b>${m.measure==='real_world'?` (vrp ${pc(m.vrp)})`:''}</span>
@@ -258,7 +316,7 @@ function render(d){
   const mo=m.momentum, pt=n=>Math.round(n).toLocaleString('en-IN');
   $('#mom').innerHTML=`<div class="card" style="padding:0;margin-bottom:10px">
     <table><thead>
-      <tr><th rowspan="2">Largest move</th><th colspan="3">Rest of today</th><th colspan="3">To expiry</th></tr>
+      <tr><th rowspan="2">Largest move</th><th colspan="3">${mo.next_session?'Next session':'Rest of today'}</th><th colspan="3">To expiry</th></tr>
       <tr><th>Up</th><th>Level</th><th>Down</th><th>Up</th><th>Level</th><th>Down</th></tr></thead>
     <tbody>${mo.session.map((r,i)=>{const e=mo.expiry[i];return `<tr>
       <td>${r[0]==='average'?'average day':r[0]+' of days'}</td>
@@ -266,8 +324,8 @@ function render(d){
       <td class="pos">+${pt(e[1])}</td><td>${pt(e[2])}</td><td class="neg">−${pt(e[3])}</td></tr>`}).join('')}
     </tbody></table>
     <div class="hint" style="padding:8px 10px;font-size:12px">
-      ${Math.round(mo.minutes_left)} minutes of the session left · mean high−low
-      for the rest of today <b>${pt(mo.session_range_pts)} pts</b> ·
+      ${Math.round(mo.minutes_left)} minutes of ${mo.next_session?'the next session (today has closed)':'the session left'} ·
+      mean high−low <b>${pt(mo.session_range_pts)} pts</b> ·
       sigma ${(mo.sigma_session*100).toFixed(2)}% today, ${(mo.sigma_expiry*100).toFixed(2)}% to expiry.
       Read "80% of days" as: on 80 days in 100 the move from here stays inside that row.
       This is the <b>largest</b> move, which is a different number from where NIFTY

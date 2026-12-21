@@ -35,8 +35,13 @@ class Density:
         return float(np.sum(self.q[mask]) * self.ds)
 
     def quantile(self, p):
-        cdf = np.cumsum(self.q) * self.ds
-        return float(np.interp(p, cdf / cdf[-1], self.s))
+        # s and q never change after construction, so the CDF is built once.
+        # It was being rebuilt per call, and a scan calls this twice per
+        # candidate: 4001-point cumsum, ~200,000 times.
+        if getattr(self, "_cdf", None) is None:
+            c = np.cumsum(self.q) * self.ds
+            self._cdf = c / c[-1]
+        return float(np.interp(p, self._cdf, self.s))
 
 
 def _call_curve(total_var, forward, df_factor, T, s_grid):
