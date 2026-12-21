@@ -9,7 +9,7 @@ import os
 import pytest
 
 from optionscan import app as webapp
-from optionscan import auth, settings
+from optionscan import auth, dhan, settings
 
 SECRET = "JBSWY3DPEHPK3PXP"
 
@@ -150,23 +150,39 @@ def test_test_endpoint_reports_the_failure_instead_of_crashing(client):
     assert "Credentials" in r.get_json()["error"]
 
 
-def test_a_rejected_token_is_dropped_so_the_next_call_can_recover(monkeypatch):
-    """Dhan answers 401 all day with yesterday's token. Keeping it turns one
-    expiry into every later call failing, and hides the working TOTP path."""
-    from optionscan import dhan
+def test_client_id_and_token_alone_are_enough(client, monkeypatch):
+    """What the dialog promises: those two fields reach Dhan and nothing else is
+    asked for. A token without the client id is refused at once, because Dhan
+    would refuse it later with a less useful message."""
+    r = client.post("/api/credentials", headers=hdr(), json={"DHAN_ACCESS_TOKEN": "tok"})
+    assert r.status_code == 400 and "client id" in r.get_json()["error"]
 
+    sent = {}
+    monkeypatch.setattr(dhan, "_post", lambda path, token, cid, payload:
+                        sent.update(token=token, cid=cid) or ["2026-12-29"])
+    client.post("/api/credentials", headers=hdr(),
+                json={"DHAN_CLIENT_ID": "1000000001", "DHAN_ACCESS_TOKEN": "tok"})
+    r = client.post("/api/credentials/test", headers=hdr(), json={})
+    assert r.status_code == 200, r.data
+    assert sent == {"token": "tok", "cid": "1000000001"}
+
+
+@pytest.mark.parametrize("reply,kept", [
+    ('{"data":{"807":"Access token is expired"},"status":"failed"}', False),
+    ('{"data":{"806":"Data APIs not Subscribed"},"status":"failed"}', True),
+])
+def test_a_refusal_shows_dhans_reason_and_drops_only_a_bad_token(client, monkeypatch,
+                                                                 reply, kept):
     class Resp:
-        status_code = 401
-        text = "Invalid token"
+        status_code, text = 401, reply
 
     monkeypatch.setattr(dhan.requests, "post", lambda *a, **k: Resp())
-    monkeypatch.setenv("DHAN_ACCESS_TOKEN", "yesterdays")
-    auth.remember("yesterdays")
+    monkeypatch.setattr(dhan, "_MIN_GAP", 0)
+    monkeypatch.setenv("DHAN_ACCESS_TOKEN", "tok")
     with pytest.raises(RuntimeError) as e:
-        dhan._post("/optionchain/expirylist", "yesterdays", "1", {})
-    assert "24 hours" in str(e.value) and "401" in str(e.value)
-    assert not os.environ.get("DHAN_ACCESS_TOKEN"), "the dead token was kept"
-    assert auth.held() == (False, 0.0)
+        dhan._post("/optionchain/expirylist", "tok", "1", {})
+    assert reply in str(e.value)
+    assert bool(os.environ.get("DHAN_ACCESS_TOKEN")) is kept
 
 
 def test_the_page_never_puts_a_css_variable_in_an_svg_attribute():

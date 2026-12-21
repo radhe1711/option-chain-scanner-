@@ -96,6 +96,9 @@ def credentials_put():
     for k in CRED_FIELDS:
         if not values[k] and os.environ.get(k):
             values[k] = os.environ[k]
+    if not values["DHAN_CLIENT_ID"]:
+        return jsonify({"error": "enter your client id too; Dhan requires it "
+                                 "alongside the token on every request"}), 400
     # Memory only. Nothing is written to the disk, so the 24-hour token cannot
     # outlive the session that it was valid for, and closing the program leaves
     # no account access behind on the machine.

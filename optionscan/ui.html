@@ -63,7 +63,7 @@ h2{font-size:13px;margin:0;font-weight:600;color:var(--dim);
 /* ---- form --------------------------------------------------------------- */
 label,.lbl{display:block;font-size:11px;font-weight:600;text-transform:uppercase;
   letter-spacing:.07em;color:var(--dim);margin:18px 0 6px}
-.rail>*:first-child,.rail .lbl:first-child{margin-top:0}
+.rail>*:first-child{margin-top:0}
 .seg{display:flex;gap:4px;background:var(--sunk);padding:3px;border-radius:8px}
 .seg button{flex:1;padding:7px 6px;font-size:12.5px;background:transparent;color:var(--dim);
   border:0;border-radius:var(--r-sm);cursor:pointer;white-space:nowrap}
@@ -271,25 +271,24 @@ dialog footer{display:flex;gap:9px;padding:14px 18px;border-top:1px solid var(--
   <header><h2 id="credTitle">Dhan credentials</h2>
     <button class="x" id="credClose" aria-label="Close">×</button></header>
   <div class="pad">
-    <div class="band"><b style="color:var(--ink)">Nothing is written to your computer.</b>
+    <div class="band"><b style="color:var(--ink)">Your credentials are never written to your computer.</b>
       What you type here lives in this program's memory and is gone when you close it.
       Values are never sent back to this page, and never anywhere but Dhan.</div>
 
-    <label for="cTok">Access token for today</label>
-    <input id="cTok" type="password" autocomplete="off" placeholder="paste it here">
-    <p class="note">Dhan access tokens last <b>24 hours</b>. Copy today's from the
-      DhanHQ dashboard and paste it. This is the only field you need.</p>
-
-    <div class="sep">or let it fetch a token itself</div>
     <label for="cId">Client id</label>
     <input id="cId" type="text" inputmode="numeric" autocomplete="off">
+    <label for="cTok">Access token for today</label>
+    <input id="cTok" type="password" autocomplete="off" placeholder="paste it here">
+    <p class="note">These two are all you need. Tokens last <b>24 hours</b>; copy
+      today's from web.dhan.co. A field left blank keeps what is already held.</p>
+
+    <div class="sep">or, instead of a token, let it fetch one</div>
     <label for="cPin">PIN</label>
     <input id="cPin" type="password" autocomplete="off">
     <label for="cTotp">TOTP secret (base32)</label>
     <input id="cTotp" type="password" autocomplete="off">
-    <p class="note">These three together are <b>full access to your trading account</b>,
-      and holding all of them on one machine turns two factors into one. The token
-      above expires by itself; these do not.</p>
+    <p class="note">With the client id, these are <b>full access to your trading
+      account</b> and they never expire. The token above does.</p>
     <div class="msg" id="credMsg" role="status" aria-live="polite"></div>
   </div>
   <footer>
@@ -334,7 +333,8 @@ const sgn=n=>`<span class="${n>=0?'up':'down'}">${inr(n)}</span>`;
 
 /* ---- credentials -------------------------------------------------------- */
 const dlg=$('#credDlg');
-$('#credChip').onclick=()=>{ dlg.showModal(); $('#cTok').focus(); };
+const openCreds=()=>{ credStatus(); dlg.showModal(); $('#cId').focus(); };
+$('#credChip').onclick=openCreds;
 $('#credClose').onclick=()=>dlg.close();
 
 function chipState(d){
@@ -349,12 +349,15 @@ function chipState(d){
   else { c.classList.add('bad'); t.textContent='Dhan: not connected'; }
 }
 
-async function credStatus(){
+// The chip always follows the server; the line in the dialog is left alone when
+// it is showing the result of a button the user just pressed.
+async function credStatus(withMsg=true){
   try{
     const r=await fetch('/api/credentials',{headers:{'X-Optionscan-Token':CSRF}});
     const d=await r.json();
     if(d.error){ chipState(null); return; }
     chipState(d);
+    if(!withMsg) return;
     const held=Object.entries(d.fields).filter(([,v])=>v).map(([k])=>k.replace('DHAN_',''));
     $('#credMsg').innerHTML = (held.length?`held in memory: ${held.join(', ')}`:'nothing held yet')
       + (d.legacy_files.length
@@ -382,16 +385,16 @@ $('#credSave').onclick=async()=>{
     DHAN_TOTP_SECRET:$('#cTotp').value, DHAN_ACCESS_TOKEN:$('#cTok').value},'holding…');
   if(!d) return;
   for(const id of ['#cPin','#cTotp','#cTok','#cId']) $(id).value='';  // never leave secrets in the DOM
-  $('#credMsg').innerHTML='<span class="up">Held in memory for this session only.</span>';
-  chipState(d); expiries();
+  // Loading the expiries is the real test of a login, so get out of its way.
+  dlg.close(); chipState(d); expiries();
 };
 
 $('#credTest').onclick=async()=>{
   const d=await credPost('/api/credentials/test',{},'asking Dhan…');
+  credStatus(false);                         // a refusal drops the token
   if(!d) return;
   $('#credMsg').innerHTML=`<span class="up">Works. Client ${esc(d.client_id)},
     expiries ${d.expiries.map(esc).join(', ')}.</span>`;
-  credStatus();
 };
 
 $('#credForget').onclick=async()=>{
@@ -446,8 +449,8 @@ function showError(msg){
     <div class="mono">${esc(msg)}</div>
     ${dead?`<div style="margin-top:9px"><button class="btn" id="errCred">Open credentials</button></div>`:''}
   </div></div>`;
-  if(dead) $('#errCred').onclick=()=>{ dlg.showModal(); $('#cTok').focus(); };
-  credStatus();
+  if(dead) $('#errCred').onclick=openCreds;
+  credStatus(false);
 }
 
 /* ---- scan --------------------------------------------------------------- */

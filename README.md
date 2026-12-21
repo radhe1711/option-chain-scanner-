@@ -14,8 +14,8 @@ Every suggestion is defined-risk. No naked legs are ever produced.
    your browser goes to the scanner by itself.
 3. Tick **Dry run, no broker** and press Scan. That works straight away, on a
    generated chain, with no credentials and no account.
-4. For the live chain, press **Dhan** in the top bar and paste today's access
-   token. **Nothing is written to your computer.** What you type lives in the
+4. For the live chain, press **Dhan** in the top bar and enter your client id
+   and today's access token. **Your credentials are never written to your computer.** What you type lives in the
    program's memory and is gone when you close it.
 
 Windows SmartScreen flags any unsigned executable. **More info -> Run anyway.**
@@ -366,23 +366,22 @@ Setup, once:
    IP change only once every seven days, so point it at your Hetzner box, not
    your laptop.
 
-**Easiest route: paste the daily token.** Press **Dhan** in the top bar, paste
-today's access token from the DhanHQ dashboard, press **Use these**. That is the
-whole thing: a token expires by itself in 24 hours, so it is the credential
-worth holding, and the client id, PIN and TOTP secret below it are optional.
+**Easiest route: paste the daily token.** Press **Dhan** in the top bar, enter
+your client id and today's access token from web.dhan.co, press **Use these**.
+Dhan requires both on every request. The PIN and TOTP secret are optional: they
+let the app fetch a token itself instead of you pasting one.
 
-**Nothing is written to your computer.** Credentials live in the running
-process and nowhere else; closing the program forgets them. This is deliberate
-and it fixes a real failure: a 24-hour token cached in a file is, more often
-than not, a *dead* token handed to tomorrow's run, which Dhan answers with a
-bare `401 Unauthorized` that reads like a bug in the software. It also kept
-full account access sitting on the disk for a day at a time. **Forget** clears
+**Credentials are never written to your computer.** They live in the running
+process and nowhere else; closing the program forgets them. A pasted token used
+to be saved to `~/.optionscan/.env`, where it took priority over everything else
+and kept being sent after Dhan had expired it. **Forget** clears
 everything held and deletes `~/.optionscan/.env` and `~/.dhan/token.json` if an
 older version left them behind.
 
-When Dhan does reject a token, the scanner says so in a sentence, drops the dead
-token so the next call can recover on its own, and offers the credentials panel
-straight from the error.
+When Dhan refuses a login, the scanner drops that token, offers the credentials
+panel straight from the error, and shows Dhan's own reply. Read it: an expired
+token, a wrong client id and a missing Data API subscription all come back as a
+refusal, and only the first is fixed by a new token.
 
 Values are never sent back to the page; the panel only ever reports which fields
 are held. Entering a new client id also drops any token derived from the

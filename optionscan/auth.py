@@ -10,12 +10,10 @@ direct TOTP endpoint:
 Given the TOTP shared secret, the code is generated locally, so no browser and
 no typing is involved.
 
-NOTHING IS WRITTEN TO DISK. The token lives in this process and dies with it.
-It was cached in ~/.dhan/token.json, which was wrong twice over: a 24-hour
-token in a file is mostly a DEAD token handed to the next run -- the 401 the
-chain endpoint returns -- and it leaves account access lying on the disk for a
-day. Re-pasting a token, or re-deriving one from the TOTP secret, costs a
-second; serving a stale one costs a confusing failure.
+NO CREDENTIAL IS WRITTEN TO DISK. The token lives in this process and dies with it.
+A pasted token used to be saved to ~/.optionscan/.env, where it had no expiry
+recorded and still took priority over everything else, so it kept being sent
+after Dhan had expired it.
 
 SECURITY, stated plainly: the client id, the PIN and the TOTP secret together
 are full account access, and holding all three on one machine collapses two
@@ -102,7 +100,7 @@ def access_token():
         raise RuntimeError(
             "No usable Dhan token. Paste today's access token in the credentials "
             "panel, or give your client id, PIN and TOTP secret there and it will "
-            "derive one itself. Nothing is written to disk either way.")
+            "derive one itself. Neither is written to disk.")
     token, exp = _generate(client_id, pin, secret)
     remember(token, exp)
     return token
