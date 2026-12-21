@@ -71,13 +71,22 @@ tbody tr.on{background:#132033;box-shadow:inset 2px 0 0 var(--blu)}
   </div>
 
   <div id="rangeBox" style="display:none">
-    <label>NIFTY stays between</label>
-    <div style="display:flex;gap:6px">
-      <input id="rlo" type="number" step="50" placeholder="24800">
-      <input id="rhi" type="number" step="50" placeholder="25400"></div>
+    <label>Where does the band come from</label>
+    <div class="seg" id="rsrc">
+      <button data-v="auto" class="on">From the chain</button>
+      <button data-v="manual">I'll type it</button></div>
+
+    <div id="rmanual" style="display:none">
+      <label>NIFTY stays between</label>
+      <div style="display:flex;gap:6px">
+        <input id="rlo" type="number" step="50" placeholder="24800">
+        <input id="rhi" type="number" step="50" placeholder="25400"></div>
+    </div>
     <div class="hint" style="padding:6px 0 0;font-size:12px">
       Every template is searched. Only net-credit structures that stay
-      profitable across the whole band are kept.</div>
+      profitable across the whole band are kept. <b>From the chain</b> reads the
+      band off the same fitted distribution the POP column is measured against,
+      so no number has to be guessed.</div>
   </div>
 
   <label>Rank by</label>
@@ -123,21 +132,22 @@ tbody tr.on{background:#132033;box-shadow:inset 2px 0 0 var(--blu)}
 </div>
 
 <div class="main">
-  <div id="err"></div><div id="meta"></div>
+  <div id="err"></div><div id="meta"></div><div id="mom"></div>
   <div id="out"><div class="card hint">Set your view on the left and run a scan.</div></div>
 </div></div>
 
 <script>
 const $=s=>document.querySelector(s), pick={mode:'direction',dir:'bullish',act:'sell',
-  meas:'real_world',fills:'touch',sort:'pop'};
+  meas:'real_world',fills:'touch',sort:'pop',rsrc:'auto'};
 for(const [id,key] of [['mode','mode'],['dir','dir'],['act','act'],['meas','meas'],
-                       ['fills','fills'],['sort','sort']])
+                       ['fills','fills'],['sort','sort'],['rsrc','rsrc']])
   $('#'+id).onclick=e=>{ if(e.target.tagName!=='BUTTON')return;
     [...e.currentTarget.children].forEach(b=>b.classList.toggle('on',b===e.target));
     pick[key]=e.target.dataset.v;
     if(key==='meas') $('#vrpBox').style.display = pick.meas==='real_world'?'':'none';
     if(key==='mode'){ $('#dirBox').style.display = pick.mode==='direction'?'':'none';
-                      $('#rangeBox').style.display = pick.mode==='range'?'':'none'; } };
+                      $('#rangeBox').style.display = pick.mode==='range'?'':'none'; }
+    if(key==='rsrc') $('#rmanual').style.display = pick.rsrc==='manual'?'':'none'; };
 
 const CSRF='__CSRF__';
 const credHeaders={'Content-Type':'application/json','X-Optionscan-Token':CSRF};
@@ -200,17 +210,20 @@ $('#go').onclick=async()=>{
   const b=$('#go'); b.disabled=true; b.textContent='Scanning…';
   // Clear old results immediately. Leaving them up during a scan lets a stale
   // table be read as the result of the inputs now showing on the left.
-  $('#err').innerHTML=''; $('#meta').innerHTML=''; DATA=null;
+  $('#err').innerHTML=''; $('#meta').innerHTML=''; $('#mom').innerHTML=''; DATA=null;
   $('#out').innerHTML='<div class="card hint">Scanning the chain…</div>';
   try{
     const payload={mode:pick.mode,measure:pick.meas,fills:pick.fills,sort:pick.sort,
       expiry:$('#expiry').value,vrp:+$('#vrp').value,min_pop:+$('#minpop').value,
       top_n:+$('#top').value,synthetic:$('#syn').checked};
     if(pick.mode==='range'){
-      const lo=$('#rlo').value, hi=$('#rhi').value;
-      if(!lo||!hi){ $('#err').innerHTML='<div class="err">Give both ends of the range.</div>';
-        $('#out').innerHTML=''; b.disabled=false; b.textContent='Run scan'; return; }
-      payload.range=lo+'-'+hi;
+      if(pick.rsrc==='auto'){ payload.range='auto'; }
+      else{
+        const lo=$('#rlo').value, hi=$('#rhi').value;
+        if(!lo||!hi){ $('#err').innerHTML='<div class="err">Give both ends of the range.</div>';
+          $('#out').innerHTML=''; b.disabled=false; b.textContent='Run scan'; return; }
+        payload.range=lo+'-'+hi;
+      }
     } else { payload.direction=pick.dir; payload.action=pick.act; }
     const res=await fetch('/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify(payload)});
@@ -231,13 +244,34 @@ function render(d){
     <span><b>${m.days.toFixed(1)}</b>d left</span><span>measure <b>${m.measure}</b>${m.measure==='real_world'?` (vrp ${pc(m.vrp)})`:''}</span>
     <span><b>${m.candidates}</b> passed filters</span>
     <span>ranked by <b>${m.sort==='pop'?'POP':'EV/margin'}</b></span>
-    ${m.range?`<span>band <b>${m.range[0].toLocaleString('en-IN')}-${m.range[1].toLocaleString('en-IN')}</b></span><span>the chain puts <b>${pc(m.p_range)}</b> on settling inside it</span>`:''}
+    ${m.range?`<span>band <b>${Math.round(m.range[0]).toLocaleString('en-IN')}-${Math.round(m.range[1]).toLocaleString('en-IN')}</b>${m.auto_range_prob?' (from the chain)':''}</span><span>the chain puts <b>${pc(m.p_range)}</b> on settling inside it</span>`:''}
     <span>parity ${m.parity_resid.toFixed(2)}pt</span><span>martingale ${m.martingale_err.toFixed(3)}pt</span>
     <span>smile ${m.smile_strikes} strikes (${m.dropped} dropped)</span>
     <span>IV vs broker ${(m.iv_vs_broker*100).toFixed(2)}vp</span>
     <span>mass beyond strikes ${pc(m.mass_outside)}</span></div>
     ${m.measure==='risk_neutral'?`<div class="err">Risk-neutral mode is a diagnostic. Every fairly priced structure has an expected value of zero here, so this ranking is noise. Do not trade it.</div>`:''}
     ${m.sort==='pop'?`<div class="err">Ranked by probability of profit. POP and payoff size are two ends of the same stick, so this ordering prefers the widest profit zone, which is also the smallest reward for the margin blocked. Compare it against EV per margin before trading. See README section 1.</div>`:''}`;
+
+  // Largest move, not final level. Shown on every scan, including the ones that
+  // return nothing, because when no structure passes the filters this table is
+  // the only answer on the screen.
+  const mo=m.momentum, pt=n=>Math.round(n).toLocaleString('en-IN');
+  $('#mom').innerHTML=`<div class="card" style="padding:0;margin-bottom:10px">
+    <table><thead>
+      <tr><th rowspan="2">Largest move</th><th colspan="3">Rest of today</th><th colspan="3">To expiry</th></tr>
+      <tr><th>Up</th><th>Level</th><th>Down</th><th>Up</th><th>Level</th><th>Down</th></tr></thead>
+    <tbody>${mo.session.map((r,i)=>{const e=mo.expiry[i];return `<tr>
+      <td>${r[0]==='average'?'average day':r[0]+' of days'}</td>
+      <td class="pos">+${pt(r[1])}</td><td>${pt(r[2])}</td><td class="neg">−${pt(r[3])}</td>
+      <td class="pos">+${pt(e[1])}</td><td>${pt(e[2])}</td><td class="neg">−${pt(e[3])}</td></tr>`}).join('')}
+    </tbody></table>
+    <div class="hint" style="padding:8px 10px;font-size:12px">
+      ${Math.round(mo.minutes_left)} minutes of the session left · mean high−low
+      for the rest of today <b>${pt(mo.session_range_pts)} pts</b> ·
+      sigma ${(mo.sigma_session*100).toFixed(2)}% today, ${(mo.sigma_expiry*100).toFixed(2)}% to expiry.
+      Read "80% of days" as: on 80 days in 100 the move from here stays inside that row.
+      This is the <b>largest</b> move, which is a different number from where NIFTY
+      settles — and it predicts size, never direction.</div></div>`;
 
   if(!d.rows.length){ $('#out').innerHTML=`<div class="card hint">Nothing passed the filters. Lower the minimum POP, or widen the search in config.yaml.</div>`; return; }
 

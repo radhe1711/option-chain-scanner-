@@ -157,10 +157,16 @@ def scan():
     # told nothing passed the filters, which is not what went wrong.
     target = None
     if body.get("mode") == "range":
-        try:
-            target = cli.parse_range(str(body.get("range", "")))
-        except ValueError as e:
-            return jsonify({"error": str(e)}), 400
+        raw = str(body.get("range", "")).strip()
+        # "auto" is a sentinel the scan resolves once the density exists, since
+        # the band is read off that density. It cannot be parsed here.
+        if raw.lower() == "auto":
+            target = "auto"
+        else:
+            try:
+                target = cli.parse_range(raw)
+            except ValueError as e:
+                return jsonify({"error": str(e)}), 400
     else:
         if body.get("direction") not in DIRECTIONS:
             return jsonify({"error": f"direction must be one of {', '.join(DIRECTIONS)}"}), 400
@@ -204,6 +210,7 @@ def scan():
     except Exception as e:
         return jsonify({"error": f"{type(e).__name__}: {e}"}), 400
 
+    target = diag["target"]      # "auto" comes back from run() as real bounds
     lo, hi = dens.quantile(1e-3), dens.quantile(1 - 1e-3)
     win = (dens.s >= lo) & (dens.s <= hi)
     out = []
@@ -232,6 +239,8 @@ def scan():
             "iv_vs_broker": diag["iv_vs_broker_max_abs"],
             "mass_outside": diag["mass_outside_quoted_strikes"],
             "sort": diag["sort"],
+            "momentum": diag["momentum"],
+            "auto_range_prob": diag.get("auto_range_prob"),
             "range": list(target) if target else None,
             "p_range": (dens.prob((dens.s >= target[0]) & (dens.s <= target[1]))
                         if target else None),
