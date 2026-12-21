@@ -6,7 +6,7 @@ import sys
 import numpy as np
 import yaml
 
-from . import chain, density, dhan, momentum, payoff, settings, structures, synthetic
+from . import chain, density, dhan, instruments, momentum, payoff, settings, structures, synthetic
 
 
 def year_fraction(expiry, now=None):
@@ -16,11 +16,44 @@ def year_fraction(expiry, now=None):
     return max((exp - now).total_seconds() / (365.0 * 24 * 3600), 1.0 / (365 * 24))
 
 
+_SEGMENT = {}            # symbol -> the segment Dhan accepted, for this process
+
+
+def fetch_chain(cfg, inst, expiry=None):
+    """(oc, spot, expiry) for one instrument, settling a stock's segment once.
+
+    Dhan documents UnderlyingSeg=IDX_I for indices but not the stock
+    equivalent, so market.stock_segments lists the candidates and the first
+    that returns an expiry list is remembered. The memo is per process: a
+    one-shot CLI run pays one extra call, the long-running UI pays it once.
+    """
+    tried = []
+    for seg in ([_SEGMENT[inst["name"]]] if inst["name"] in _SEGMENT else
+                ([inst["segment"]] if inst["kind"] == "index"
+                 else list(dict.fromkeys([inst["segment"]]
+                           + list(cfg["market"].get("stock_segments") or []))))):
+        try:
+            exps = dhan.expiry_list(inst["scrip"], seg)
+        except Exception as e:
+            tried.append(f"{seg}: {type(e).__name__}: {e}")
+            continue
+        _SEGMENT[inst["name"]] = seg
+        exp = expiry or exps[0]
+        oc, spot = dhan.option_chain(inst["scrip"], seg, exp)
+        return oc, spot, exp
+    raise RuntimeError(
+        f"could not read an option chain for {inst['name']} (scrip {inst['scrip']}). "
+        "Tried these underlying segments:\n  " + "\n  ".join(tried)
+        + "\nIf one of them is right for stocks, put it first in "
+          "market.stock_segments in config.yaml.")
+
+
 def calibrate(cfg, oc, spot, T):
     df = chain.normalise(oc, spot)
     forward, df_factor, parity = chain.forward_and_discount(df, cfg["model"]["atm_window"])
     ivs, iv_diag = chain.strike_ivs(df, forward, df_factor, T,
-                                   cfg["model"]["max_iv_uncertainty"])
+                                   cfg["model"]["max_iv_uncertainty"],
+                                   cfg["model"].get("max_iv_uncertainty_rel"))
     total_var, smile = chain.fit_smile(ivs, forward, T, cfg["model"]["min_smile_strikes"])
     modelled = set(ivs.strike.astype(float))
     return df, forward, df_factor, total_var, {**parity, **iv_diag, **smile, "modelled": modelled}
@@ -29,7 +62,11 @@ def calibrate(cfg, oc, spot, T):
 SORTS = {
     # Equal probability is broken by expected value per rupee of margin, so a
     # tie between two structures with the same POP does not resolve arbitrarily.
-    "pop": lambda r: (r["pop"], r["ev_per_margin"]),
+    # POP is rounded first, at a precision far below anything the output shows:
+    # it comes out of a numerical integral, so two structures that are genuinely
+    # tied can still differ in the last bit of a float, and leaving that in the
+    # key hands the top spot to rounding error instead of to the better edge.
+    "pop": lambda r: (round(r["pop"], 9), r["ev_per_margin"]),
     "ev": lambda r: (r["ev_per_margin"],),
 }
 
@@ -60,6 +97,11 @@ def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=Non
     """
     df, forward, df_factor, tv_rn, diag = calibrate(cfg, oc, spot, T)
     atm_vol = diag["atm_vol"]
+    # The grid the chain is actually quoted on beats any stored value for it.
+    step = instruments._modal_gap(df.strike.tolist())
+    if step:
+        cfg["market"]["strike_step"] = step
+    diag["strike_step"] = cfg["market"]["strike_step"]
     tv = density.to_real_world(tv_rn, vrp) if measure == "real_world" else tv_rn
     dens = density.build(tv, forward, df_factor, T, cfg["model"]["grid_sigma"],
                          cfg["model"]["grid_points"], measure)
@@ -74,6 +116,12 @@ def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=Non
     # this program is still a valid one to run with.
     mcfg = cfg.get("momentum") or {}
     mins = momentum.minutes_left()
+    # Outside market hours nothing is left of today, and a table of zeros reads
+    # as a broken scan rather than as "the session is over". Roll to the next
+    # full session and say which one is being shown.
+    next_session = mins <= 0
+    if next_session:
+        mins = momentum.SESSION_MINUTES
     s_session = momentum.session_sigma(
         atm_vol, vrp if measure == "real_world" else 0.0,
         mcfg.get("gap_share", 0.70), mins,
@@ -81,7 +129,8 @@ def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=Non
     s_expiry = momentum.horizon_sigma(
         atm_vol, vrp if measure == "real_world" else 0.0, T)
     diag["momentum"] = {
-        "minutes_left": mins, "sigma_session": s_session, "sigma_expiry": s_expiry,
+        "minutes_left": mins, "next_session": next_session,
+        "sigma_session": s_session, "sigma_expiry": s_expiry,
         "session": momentum.levels(spot, s_session),
         "expiry": momentum.levels(spot, s_expiry),
         "session_range_pts": float(spot * (np.exp(momentum.mean_range(s_session) / 2)
@@ -102,15 +151,16 @@ def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=Non
     if sort not in SORTS:
         raise ValueError(f"sort must be one of {', '.join(SORTS)}")
     rows = []
-    for name, legs in structures.generate(cfg, df, forward, atm_vol, T, direction, action,
-                                          diag["modelled"], strike_window=target):
-        m = payoff.evaluate(legs, dens, lot, cfg["costs"], cfg["margin"], target=target)
-        if m["margin"] < scan["min_margin"]:
-            continue
-        if m["pop"] < scan["min_pop"]:
-            continue
-        if m["net_cashflow"] > 0 and m["credit_to_width"] < scan["min_credit_to_width"]:
-            continue
+    keys = ("pop", "ev", "ev_per_margin", "max_profit", "max_loss", "margin",
+            "net_cashflow", "credit_to_width", "entry_costs")
+    if target is not None:
+        keys += ("min_pnl_in_range",)
+    for blk in structures.blocks(cfg, df, forward, atm_vol, T, direction, action,
+                                 diag["modelled"], strike_window=target):
+        m = payoff.screen(blk, dens, lot, cfg["costs"], cfg["margin"], target=target)
+        keep = (m["margin"] >= scan["min_margin"]) & (m["pop"] >= scan["min_pop"])
+        keep &= ~((m["net_cashflow"] > 0)
+                  & (m["credit_to_width"] < scan["min_credit_to_width"]))
         # Ranking by POP alone selects whichever structure has the widest profit
         # zone, and the widest zone is bought by giving up reward. On a fairly
         # priced chain that trade has an expected value at or below zero, so the
@@ -122,8 +172,8 @@ def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=Non
         # measure EV is zero for every fairly priced structure BY CONSTRUCTION,
         # so the floor would empty the list rather than filter it, and would
         # destroy the one diagnostic that proves the engine adds no phantom edge.
-        if measure == "real_world" and m["ev"] < scan.get("min_ev", 0.0):
-            continue
+        if measure == "real_world":
+            keep &= m["ev"] >= scan.get("min_ev", 0.0)
         if target is not None:
             # A range view is a time-decay trade, so the position must be a net
             # credit. Without this, ranking a range by POP returns a deep
@@ -132,14 +182,28 @@ def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=Non
             # a few hundred rupees against tens of thousands of margin and a
             # NEGATIVE expected value. min_credit_to_width cannot catch it,
             # because that filter only looks at positions taken for a credit.
-            if scan.get("require_credit_in_range", True) and m["net_cashflow"] <= 0:
-                continue
-            if scan.get("require_range_cover", True) and not m["covers_range"]:
-                continue
-        m["name"], m["legs"] = name, legs
-        m["greeks"] = payoff.net_greeks(legs, forward, tv, T, df_factor, lot)
-        rows.append(m)
+            if scan.get("require_credit_in_range", True):
+                keep &= m["net_cashflow"] > 0
+            if scan.get("require_range_cover", True):
+                keep &= m["covers_range"]
+        specs, strike, fill = blk["legs"], blk["strike"], blk["fill"]
+        for i in np.flatnonzero(keep):
+            row = {k: float(m[k][i]) for k in keys}
+            row["name"] = blk["name"]
+            row["legs"] = [{"right": sp["right"], "qty": int(sp["qty"]),
+                            "strike": float(k), "fill": float(f)}
+                           for sp, k, f in zip(specs, strike[i], fill[i])]
+            if target is not None:
+                row["p_in_range"] = m["p_in_range"]
+                row["covers_range"] = bool(m["covers_range"][i])
+            rows.append(row)
     rows.sort(key=SORTS[sort], reverse=True)
+    # The curve, CVaR, break-evens, cost split and greeks are reported, never
+    # filtered on, so they are built only for the rows that will be shown.
+    for m in rows[: int(scan.get("top_n", 10))]:
+        m.update(payoff.evaluate(m["legs"], dens, lot, cfg["costs"], cfg["margin"],
+                                 target=target, tails=True))
+        m["greeks"] = payoff.net_greeks(m["legs"], forward, tv, T, df_factor, lot)
     diag["sort"] = sort
     diag["target"] = target
     return rows, forward, atm_vol, diag, dens
@@ -162,6 +226,11 @@ def main(argv=None):
                         "across the whole band are kept.")
     p.add_argument("--sort", choices=["pop", "ev"],
                    help="rank by probability of profit (default) or by EV per rupee of margin")
+    p.add_argument("--instrument", "-i", metavar="NAME",
+                   help="NIFTY, BANKNIFTY, SENSEX, RELIANCE, ... Indices in "
+                        "config.yaml need no download; any of the 218 F&O stocks "
+                        "is resolved by name from Dhan's instrument master. "
+                        "Defaults to market.instrument.")
     p.add_argument("--expiry", help="YYYY-MM-DD; defaults to the nearest Dhan expiry")
     p.add_argument("--config", help="path to config.yaml; found automatically if omitted")
     p.add_argument("--measure", choices=["real_world", "risk_neutral"])
@@ -183,21 +252,27 @@ def main(argv=None):
     cfg = yaml.safe_load(settings.config_path(a.config).read_text(encoding="utf-8"))
     measure = a.measure or cfg["model"]["measure"]
     vrp = cfg["model"]["vrp"] if a.vrp is None else a.vrp
-    top = a.top or cfg["scan"]["top_n"]
+    # --top asks for more rows than config does, and the reported-only fields are
+    # built for top_n rows, so the request has to reach the scan itself.
+    top = cfg["scan"]["top_n"] = a.top or cfg["scan"]["top_n"]
 
+    inst = instruments.resolve(a.instrument, cfg)
+    # The lot size decides every rupee in the output, so it comes from the
+    # instrument, never from a constant that was right for a different one.
+    cfg["market"]["lot_size"] = inst["lot_size"]
+    cfg["market"]["strike_step"] = inst["strike_step"]
     if a.synthetic:
         oc, spot = synthetic.build()
         T, expiry = synthetic.TRUTH["T"], "synthetic"
     else:
-        mk = cfg["market"]
-        expiry = a.expiry or dhan.expiry_list(mk["dhan_scrip"], mk["dhan_segment"])[0]
-        oc, spot = dhan.option_chain(mk["dhan_scrip"], mk["dhan_segment"], expiry)
+        oc, spot, expiry = fetch_chain(cfg, inst, a.expiry)
         T = year_fraction(expiry)
 
     rows, forward, atm_vol, diag, dens = run(cfg, a.direction, a.action, oc, spot, T, measure,
                                              vrp, target=target, sort=a.sort)
 
-    print(f"\n{cfg['market']['underlying']}  expiry {expiry}   spot {spot:.2f}   "
+    print(f"\n{inst['name']} ({inst['kind']}, lot {inst['lot_size']}, "
+          f"strike step {diag['strike_step']:g})  expiry {expiry}   spot {spot:.2f}   "
           f"forward {forward:.2f}   ATM IV {atm_vol*100:.2f}%   T {T*365:.2f}d")
     target = diag["target"]          # "auto" is resolved to real bounds inside run
     view = f"range {target[0]:,.0f}-{target[1]:,.0f}" if target else f"{a.direction} {a.action}"
@@ -216,14 +291,15 @@ def main(argv=None):
           f"mass beyond quoted strikes {diag['mass_outside_quoted_strikes']:.2%}")
 
     mo = diag["momentum"]
-    print(f"\nlargest move, not final level  ({mo['minutes_left']:.0f} min of session left, "
+    when = "next session" if mo["next_session"] else "rest of today"
+    print(f"\nlargest move, not final level  ({mo['minutes_left']:.0f} min of {when}, "
           f"session sigma {mo['sigma_session']*100:.2f}%, to expiry {mo['sigma_expiry']*100:.2f}%)")
-    print(f"{'':>9} {'rest of today':^29} {'to expiry':^29}")
+    print(f"{'':>9} {when:^29} {'to expiry':^29}")
     print(f"{'chance':>9} {'up':>9} {'level':>9} {'down':>9} {'up':>9} {'level':>9} {'down':>9}")
     for (lab, u1, ul1, d1, _), (_, u2, ul2, d2, _) in zip(mo["session"], mo["expiry"]):
         print(f"{lab:>9} {u1:>+9,.0f} {ul1:>9,.0f} {-d1:>+9,.0f}"
               f" {u2:>+9,.0f} {ul2:>9,.0f} {-d2:>+9,.0f}")
-    print(f"mean high-low for the rest of today: {mo['session_range_pts']:,.0f} pts")
+    print(f"mean high-low for the {when}: {mo['session_range_pts']:,.0f} pts")
 
     if measure == "risk_neutral":
         print("\nNOTE: under the risk-neutral measure every fairly priced structure has EV ~ 0.\n"

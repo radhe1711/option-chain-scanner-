@@ -34,9 +34,38 @@ class Density:
     def prob(self, mask):
         return float(np.sum(self.q[mask]) * self.ds)
 
+    def _cum(self):
+        """Cumulative mass and first moment of the grid, built once.
+
+        Every integral the scan needs -- expected intrinsic value of a leg,
+        probability over an interval -- is a difference of two entries in these,
+        so a candidate costs a couple of array lookups instead of a pass over
+        the grid. Same rectangle rule as expect() and prob(), so the numbers
+        agree with them.
+        """
+        if getattr(self, "_cm", None) is None:
+            w = self.q * self.ds
+            self._cm = np.concatenate(([0.0], np.cumsum(w)))
+            self._cs = np.concatenate(([0.0], np.cumsum(self.s * w)))
+        return self._cm, self._cs
+
+    def intrinsic_mean(self, right, K):
+        """E[max(S-K,0)] for CE, E[max(K-S,0)] for PE. K may be an array."""
+        cm, cs = self._cum()
+        if right == "CE":
+            p = np.searchsorted(self.s, K, side="right")
+            return (cs[-1] - cs[p]) - K * (cm[-1] - cm[p])
+        p = np.searchsorted(self.s, K, side="left")
+        return K * cm[p] - cs[p]
+
     def quantile(self, p):
-        cdf = np.cumsum(self.q) * self.ds
-        return float(np.interp(p, cdf / cdf[-1], self.s))
+        # s and q never change after construction, so the CDF is built once.
+        # It was being rebuilt per call, and a scan calls this twice per
+        # candidate: 4001-point cumsum, ~200,000 times.
+        if getattr(self, "_cdf", None) is None:
+            c = np.cumsum(self.q) * self.ds
+            self._cdf = c / c[-1]
+        return float(np.interp(p, self._cdf, self.s))
 
 
 def _call_curve(total_var, forward, df_factor, T, s_grid):

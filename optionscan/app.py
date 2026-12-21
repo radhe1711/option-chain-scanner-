@@ -19,7 +19,7 @@ import numpy as np
 import yaml
 from flask import Flask, jsonify, request
 
-from . import auth, cli, dhan, settings, setup_cmd, synthetic
+from . import auth, cli, dhan, instruments, settings, setup_cmd, synthetic
 
 app = Flask(__name__)
 UI = pathlib.Path(__file__).with_name("ui.html")
@@ -104,8 +104,9 @@ def credentials_test():
         return bad
     try:
         token, cid = dhan.credentials()
-        c = _cfg()["market"]
-        expiries = dhan.expiry_list(c["dhan_scrip"], c["dhan_segment"])
+        cfg = _cfg()
+        inst = instruments.resolve(None, cfg)      # the default instrument
+        expiries = dhan.expiry_list(inst["scrip"], inst["segment"])
     except Exception as e:
         return jsonify({"error": f"{type(e).__name__}: {e}"}), 400
     return jsonify({"ok": True, "client_id": cid, "token_chars": len(token),
@@ -134,13 +135,32 @@ def index():
                        "Cache-Control": "no-store"}
 
 
+@app.get("/api/instruments")
+def instrument_list():
+    """Names for the instrument box: indices from config, stocks from the master.
+
+    No credentials are touched, so this carries no page token, like /api/expiries.
+    """
+    cfg = _cfg()
+    try:
+        names = instruments.search(request.args.get("q", ""), cfg,
+                                   limit=int(request.args.get("limit", 20)))
+    except Exception as e:
+        return jsonify({"error": f"{type(e).__name__}: {e}"}), 400
+    configured = list(cfg.get("instruments") or {})
+    return jsonify({"instruments": names, "indices": configured,
+                    "default": cfg["market"].get("instrument", "NIFTY")})
+
+
 @app.get("/api/expiries")
 def expiries():
     if request.args.get("synthetic") == "true":
         return jsonify({"expiries": ["synthetic"]})
     try:
-        c = _cfg()["market"]
-        return jsonify({"expiries": dhan.expiry_list(c["dhan_scrip"], c["dhan_segment"])})
+        cfg = _cfg()
+        inst = instruments.resolve(request.args.get("instrument"), cfg)
+        return jsonify({"expiries": dhan.expiry_list(inst["scrip"], inst["segment"]),
+                        "instrument": inst})
     except Exception as e:
         return jsonify({"error": str(e)}), 400
 
@@ -194,14 +214,20 @@ def scan():
     if body.get("fills"):
         cfg["fills"]["model"] = body["fills"]
     try:
+        inst = instruments.resolve(body.get("instrument"), cfg)
+    except RuntimeError as e:
+        return jsonify({"error": str(e)}), 400
+    # The lot size decides every rupee in the reply, so it comes from the
+    # instrument rather than from a constant that suited a different one.
+    cfg["market"]["lot_size"] = inst["lot_size"]
+    cfg["market"]["strike_step"] = inst["strike_step"]
+    try:
         with _lock:
             if body.get("synthetic"):
                 oc, spot = synthetic.build()
                 T, expiry = synthetic.TRUTH["T"], "synthetic"
             else:
-                mk = cfg["market"]
-                expiry = body.get("expiry") or dhan.expiry_list(mk["dhan_scrip"], mk["dhan_segment"])[0]
-                oc, spot = dhan.option_chain(mk["dhan_scrip"], mk["dhan_segment"], expiry)
+                oc, spot, expiry = cli.fetch_chain(cfg, inst, body.get("expiry"))
                 T = cli.year_fraction(expiry)
             rows, forward, atm_vol, diag, dens = cli.run(
                 cfg, body.get("direction"), body.get("action"), oc, spot, T,
@@ -229,6 +255,8 @@ def scan():
         })
     return jsonify({
         "meta": {
+            "instrument": inst["name"], "kind": inst["kind"],
+            "lot_size": inst["lot_size"], "strike_step": diag["strike_step"],
             "expiry": expiry, "spot": spot, "forward": forward, "atm_vol": atm_vol,
             "days": T * 365, "measure": dens.label,
             "vrp": vrp,

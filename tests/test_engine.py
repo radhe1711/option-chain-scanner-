@@ -330,3 +330,67 @@ def test_webapp_null_vrp_falls_back_to_the_config_value():
         "top_n": 2, "vrp": None})
     assert r.status_code == 200, r.data[:200]
     assert r.get_json()["meta"]["vrp"] == CFG["model"]["vrp"]
+
+
+# --- the fast path agrees with the slow one ------------------------------
+
+def test_screen_matches_evaluate_on_every_template(calibrated):
+    """The scan filters on `payoff.screen`, which never builds a payoff curve.
+
+    It has to give the same answers as `payoff.evaluate`, which does, or the
+    ranking would be filtering on different numbers from the ones it prints.
+    Every template is sampled, under a target band so the range fields are
+    covered too.
+    """
+    df, fwd, dfac, tv, diag = calibrated
+    dens = density.build(density.to_real_world(tv, CFG["model"]["vrp"]), fwd, dfac,
+                         T_["T"], CFG["model"]["grid_sigma"], CFG["model"]["grid_points"])
+    lot = CFG["market"]["lot_size"]
+    target = (dens.quantile(0.10), dens.quantile(0.90))
+    rng = np.random.default_rng(0)
+    seen = set()
+    for blk in structures.blocks(CFG, df, fwd, diag["atm_vol"], T_["T"], None, None,
+                                 diag["modelled"], strike_window=target):
+        m = payoff.screen(blk, dens, lot, CFG["costs"], CFG["margin"], target=target)
+        n = blk["strike"].shape[0]
+        seen.add(blk["name"])
+        for i in rng.choice(n, size=min(15, n), replace=False):
+            legs = [{"right": sp["right"], "qty": int(sp["qty"]),
+                     "strike": float(k), "fill": float(f)}
+                    for sp, k, f in zip(blk["legs"], blk["strike"][i], blk["fill"][i])]
+            e = payoff.evaluate(legs, dens, lot, CFG["costs"], CFG["margin"],
+                                target=target, tails=False)
+            for key in ("pop", "ev", "max_profit", "max_loss", "margin", "net_cashflow",
+                        "credit_to_width", "entry_costs", "min_pnl_in_range"):
+                a, b = float(e[key]), float(m[key][i])
+                if np.isnan(a) and np.isnan(b):
+                    continue
+                assert a == pytest.approx(b, rel=1e-9, abs=1e-9), f"{blk['name']} {key}"
+            assert e["covers_range"] == bool(m["covers_range"][i])
+            assert e["p_in_range"] == pytest.approx(m["p_in_range"], rel=1e-12)
+    assert seen == set(CFG["structures"]), "a template was never enumerated"
+
+
+def test_screen_only_offers_strikes_the_chain_quotes(calibrated):
+    """Strike lookup is an array search now, not a dict hit, so an off-grid
+    strike must still be rejected rather than snapped to its neighbour."""
+    df, fwd, dfac, tv, diag = calibrated
+    quoted = set(df.strike.astype(float))
+    for blk in structures.blocks(CFG, df, fwd, diag["atm_vol"], T_["T"], None, None,
+                                 diag["modelled"]):
+        assert set(blk["strike"].ravel().tolist()) <= quoted, blk["name"]
+        assert np.isfinite(blk["fill"]).all() and (blk["fill"] > 0).all(), blk["name"]
+
+
+def test_pop_tie_is_broken_by_edge_not_by_rounding():
+    """Two structures with the same probability of profit must be ordered by
+    expected value per rupee of margin. POP comes out of a numerical integral,
+    so structures that are genuinely tied can differ in the last bit of a float
+    -- or by a cell of density out in the 1e-10 tail. Either is enough to put
+    the weaker structure first unless the key absorbs it."""
+    key = cli.SORTS["pop"]
+    better = {"pop": 0.93, "ev_per_margin": 0.0027}
+    worse = {"pop": 0.93 + 4e-16, "ev_per_margin": 0.0011}
+    assert key(better) > key(worse)
+    # A real difference in probability still wins, as it should.
+    assert key({"pop": 0.94, "ev_per_margin": 0.0}) > key(better)

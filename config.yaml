@@ -1,15 +1,36 @@
 # Every tunable lives here. No strike, vol, rate or charge is hardcoded in code.
 
 market:
-  underlying: NIFTY
-  dhan_scrip: 13            # UnderlyingScrip for NIFTY index
-  dhan_segment: IDX_I
-  lot_size: 75              # CHECK against Dhan instrument master before going live
+  instrument: NIFTY         # default; override with --instrument or in the UI
+  # Candidates tried, in order, for the UnderlyingSeg of a STOCK option chain.
+  # Dhan documents IDX_I for indices but not the stock equivalent, so the first
+  # one the API accepts is remembered per symbol rather than guessed here.
+  stock_segments: [NSE_FNO, NSE_EQ]
+  # Fallbacks only. lot_size and strike_step are read from Dhan's instrument
+  # master, and strike_step is then re-derived from the live chain, because a
+  # wrong lot size silently scales every rupee figure in the output.
+  lot_size: 65              # NIFTY, per the master: was 25, then 75, now 65
   strike_step: 50
+
+# Instruments that work with no instrument-master download, so a first run with
+# no internet still scans. Anything else -- the other 218 F&O stocks -- is
+# resolved from the master by name. Values here win over the master.
+instruments:
+  NIFTY:      {kind: index, scrip: 13,  lot_size: 65,  strike_step: 50,  exchange: NSE}
+  BANKNIFTY:  {kind: index, scrip: 25,  lot_size: 30,  strike_step: 100, exchange: NSE}
+  FINNIFTY:   {kind: index, scrip: 27,  lot_size: 60,  strike_step: 50,  exchange: NSE}
+  MIDCPNIFTY: {kind: index, scrip: 442, lot_size: 120, strike_step: 25,  exchange: NSE}
+  NIFTYNXT50: {kind: index, scrip: 38,  lot_size: 25,  strike_step: 100, exchange: NSE}
+  SENSEX:     {kind: index, scrip: 51,  lot_size: 25,  strike_step: 100, exchange: BSE}
+  BANKEX:     {kind: index, scrip: 69,  lot_size: 30,  strike_step: 100, exchange: BSE}
 
 model:
   atm_window: 0.03          # +/- fraction of spot used for the parity regression
   min_smile_strikes: 8
+  max_iv_uncertainty_rel: 0.02  # the same cut as a fraction of the instrument's
+                              # own ATM vol, so one setting serves NIFTY at 13%
+                              # and a stock at 32%. The looser of the two wins.
+                              # 0.02 x 13.5% = 0.0027, i.e. what NIFTY already had.
   max_iv_uncertainty: 0.0025  # vol-point precision a quote must pin down to enter
                               # the smile fit. half-spread / vega > this -> dropped.
   grid_sigma: 8.0           # density grid half-width in ATM standard deviations
@@ -57,7 +78,13 @@ margin:
 
 scan:
   band_sigma: 2.0           # anchor strikes searched, in ATM sigmas from the forward
-  widths: [100, 200, 300, 500]
+  # Widths in units of the one-sigma move to expiry, snapped to the strike grid.
+  # A ladder in absolute points cannot serve NIFTY and a 300-rupee stock at
+  # once, and on NIFTY alone it is wide at 11% vol and narrow at 27%. On NIFTY
+  # at 13.5% over 30 days these come out as 100/200/300/500/700/950, so the old
+  # fixed ladder is contained in this one.
+  width_sigmas: [0.1, 0.2, 0.3, 0.5, 0.75, 1.0]
+  # widths: [100, 200, 300, 500]   # absolute points; overrides width_sigmas
   min_margin: 2000.0        # below this the charges dominate; not a real trade
   min_pop: 0.60
   min_credit_to_width: 0.12 # rejects the far-OTM lottery spreads a POP rank loves.
@@ -165,6 +192,28 @@ structures:
       - {right: PE, qty: -1, strike: "a"}
       - {right: CE, qty: -1, strike: "a"}
       - {right: CE, qty: 1,  strike: "a + w1"}
+
+  broken_wing_put_butterfly:
+    direction: bullish
+    action: sell
+    anchors: [a]
+    widths: [w1, w2]
+    constraints: ["w2 > w1"]
+    legs:
+      - {right: PE, qty: 1,  strike: "a"}
+      - {right: PE, qty: -2, strike: "a - w1"}
+      - {right: PE, qty: 1,  strike: "a - w1 - w2"}
+
+  broken_wing_call_butterfly:
+    direction: bearish
+    action: sell
+    anchors: [a]
+    widths: [w1, w2]
+    constraints: ["w2 > w1"]
+    legs:
+      - {right: CE, qty: 1,  strike: "a"}
+      - {right: CE, qty: -2, strike: "a + w1"}
+      - {right: CE, qty: 1,  strike: "a + w1 + w2"}
 
   long_strangle:
     direction: neutral
