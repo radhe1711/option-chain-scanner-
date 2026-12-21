@@ -23,6 +23,14 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The branch head, not the pull request's merge commit. GitHub creates
+          # refs/pull/N/merge after the event fires and it is not always
+          # fetchable, which failed this job with "couldn't find remote ref"
+          # before a single build step ran. The build only needs the branch's own
+          # tree. On a tag push head_ref is empty, which checkout reads as the
+          # ref that triggered the run, so the release build still gets the tag.
+          ref: ${{ github.head_ref }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
