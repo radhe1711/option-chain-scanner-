@@ -13,13 +13,14 @@ import argparse
 import os
 import pathlib
 import secrets
+import socket
 import threading
 
 import numpy as np
 import yaml
 from flask import Flask, jsonify, request
 
-from . import auth, cli, dhan, instruments, outlook, settings, synthetic
+from . import __version__, auth, cli, dhan, instruments, outlook, settings, synthetic
 
 app = Flask(__name__)
 UI = pathlib.Path(__file__).with_name("ui.html")
@@ -169,7 +170,8 @@ def index():
     # Explicit encoding: Path.read_text() defaults to the locale codepage, which
     # on Windows is cp1252, so the UTF-8 rupee and multiplication signs in the
     # page come back as mojibake while the header still claims utf-8.
-    page = UI.read_text(encoding="utf-8").replace("__CSRF__", _CSRF)
+    page = (UI.read_text(encoding="utf-8").replace("__CSRF__", _CSRF)
+            .replace("__VERSION__", __version__))
     return page, 200, {"Content-Type": "text/html; charset=utf-8",
                        "Cache-Control": "no-store"}
 
@@ -332,6 +334,21 @@ def scan():
     })
 
 
+def free_port(host, port):
+    """`port`, or the next one up that nothing answers on.
+
+    A scanner window left open from an older version keeps its port, and Windows
+    lets a second program bind the same one. The new version then starts without
+    complaint while the browser goes on showing the old one.
+    """
+    while True:
+        try:
+            socket.create_connection((host, port), timeout=0.5).close()
+        except OSError:
+            return port
+        port += 1
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description="Web UI for the NIFTY structure scanner.")
     p.add_argument("--host", default="127.0.0.1", help="keep this local; tunnel over SSH instead")
@@ -350,13 +367,17 @@ def main(argv=None):
     if a.host not in ("127.0.0.1", "localhost"):
         print("WARNING: this server has no login and holds your Dhan credentials.\n"
               "         Binding beyond localhost exposes your account. Use an SSH tunnel.")
-    url = f"http://{a.host}:{a.port}"
-    print(f"scanner UI -> {url}")
+    port = free_port(a.host, a.port)
+    if port != a.port:
+        print(f"NOTE: port {a.port} is taken, probably by an older scanner window that is\n"
+              "      still open. Close that window; this one carries on beside it.")
+    url = f"http://{a.host}:{port}"
+    print(f"version {__version__}\nscanner UI -> {url}")
     if a.open_browser:
         # Fires on a timer because app.run blocks. 1.2s is enough for the socket
         # to be listening; the browser retries anyway if it is early.
         threading.Timer(1.2, lambda: __import__("webbrowser").open(url)).start()
-    app.run(host=a.host, port=a.port, threaded=True)
+    app.run(host=a.host, port=port, threaded=True)
 
 
 if __name__ == "__main__":

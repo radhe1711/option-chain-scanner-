@@ -48,6 +48,12 @@ jobs:
       # would ship wrong numbers, so it must not reach a release.
       - run: python -m pytest -q
 
+      # Shown in the title bar, so anyone can see which download is running.
+      - if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: echo "__version__ = '$TAG'" > optionscan/__init__.py
+        env: { TAG: "${{ github.ref_name }}" }
+
       - run: python -m PyInstaller --noconfirm --clean optionscan.spec
 
       - uses: actions/upload-artifact@v4
