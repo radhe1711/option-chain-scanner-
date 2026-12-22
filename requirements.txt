@@ -6,4 +6,5 @@ requests
 matplotlib
 flask
 pyotp
+pywebview; sys_platform == "win32"
 pytest

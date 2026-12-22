@@ -9,7 +9,7 @@ description = "NIFTY hedged option structure scanner: reads the Dhan chain, extr
 requires-python = ">=3.10"
 dependencies = [
     "numpy", "scipy", "pandas", "pyyaml", "requests",
-    "matplotlib", "flask", "pyotp",
+    "matplotlib", "flask", "pyotp", "pywebview; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

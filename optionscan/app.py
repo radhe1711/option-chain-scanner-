@@ -15,6 +15,7 @@ import pathlib
 import secrets
 import socket
 import threading
+import webbrowser
 
 import numpy as np
 import yaml
@@ -349,6 +350,29 @@ def free_port(host, port):
         port += 1
 
 
+def window():
+    """Show the app in a window of its own. Closing the window ends the program."""
+    import webview
+    from werkzeug.serving import make_server
+    server = make_server(_HOST, 0, app, threaded=True)      # 0: any free port
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://{_HOST}:{server.server_port}"
+    win = webview.create_window("Option Structure Scanner", url, maximized=True, text_select=True)
+
+    def started():
+        # A PC without Microsoft's WebView2 falls back to Internet Explorer,
+        # which cannot draw this page.
+        if webview.renderer == "mshtml":
+            webbrowser.open(url)
+            win.load_html("<h3>Opened in your browser</h3><p>Keep this window open while you use "
+                          "the scanner. To have it open here instead, install Microsoft Edge "
+                          "WebView2 Runtime and start the scanner again.</p>")
+    # debug is what turns on right-click > Paste, which a daily token needs.
+    webview.settings["OPEN_DEVTOOLS_IN_DEBUG"] = False
+    webview.start(started, debug=True)
+    server.shutdown()
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description="Web UI for the NIFTY structure scanner.")
     p.add_argument("--host", default="127.0.0.1", help="keep this local; tunnel over SSH instead")
@@ -356,6 +380,8 @@ def main(argv=None):
     p.add_argument("--config", help="path to config.yaml; found automatically if omitted")
     p.add_argument("--open", action="store_true", dest="open_browser",
                    help="open the UI in the default browser once the server is up")
+    p.add_argument("--window", action="store_true",
+                   help="open in a window of its own instead of a browser (Windows app)")
     a = p.parse_args(argv)
     global CFG_PATH, _HOST
     _HOST = a.host
@@ -367,6 +393,8 @@ def main(argv=None):
     if a.host not in ("127.0.0.1", "localhost"):
         print("WARNING: this server has no login and holds your Dhan credentials.\n"
               "         Binding beyond localhost exposes your account. Use an SSH tunnel.")
+    if a.window:
+        return window()
     port = free_port(a.host, a.port)
     if port != a.port:
         print(f"NOTE: port {a.port} is taken, probably by an older scanner window that is\n"
@@ -376,7 +404,7 @@ def main(argv=None):
     if a.open_browser:
         # Fires on a timer because app.run blocks. 1.2s is enough for the socket
         # to be listening; the browser retries anyway if it is early.
-        threading.Timer(1.2, lambda: __import__("webbrowser").open(url)).start()
+        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
     app.run(host=a.host, port=port, threaded=True)
 
 
