@@ -409,5 +409,5 @@ if __name__ == "__main__":
     # without a reply, because except Exception does not see BaseException.
     try:
         sys.exit(main())
-    except RuntimeError as e:
+    except (RuntimeError, ValueError) as e:
         sys.exit(str(e))
