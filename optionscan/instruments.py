@@ -64,7 +64,9 @@ def parse(text):
         if len(r) <= C_STRIKE or r[C_INSTR] == "SEM_INSTRUMENT_NAME":
             continue
         kind = OPTION_KINDS.get(r[C_INSTR])
-        key = (r[C_EXCH], r[C_SYMBOL].split("-")[0])
+        # An option reads NAME-EXPIRY-STRIKE-RIGHT, a share just NAME, and NAME may
+        # hold a hyphen itself: BAJAJ-AUTO.
+        key = (r[C_EXCH], r[C_SYMBOL].rsplit("-", 3)[0] if kind else r[C_SYMBOL])
         if kind:
             d = rows.setdefault(key, {"kind": kind, "lot_size": None, "_strikes": {}})
             try:

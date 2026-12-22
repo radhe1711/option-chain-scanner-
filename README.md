@@ -289,6 +289,55 @@ trend and constant volatility. On policy days, results days and gap opens, real
 momentum goes past these bands. Range percentiles are not reported, only the
 mean range; see the `shortcut:` note at the top of `optionscan/momentum.py`.
 
+## 1b. Your target, the chance of it, and the scanner's own target
+
+In Direction mode the scanner asks where you expect the index or stock to be at
+expiry (`--target 25600` on the command line). It then shows the chance of
+finishing there, the chance of touching it on the way, its own target with an
+8-in-10 range, and every parameter behind them. The suggestions keep only trades that
+make money at your level, ranked by how much they make there per rupee of margin.
+
+**The weights come from a test, not from opinion.** Daily data from 2009 to 2026, 5
+indices and 50 stocks, looking 21 sessions ahead, weights fitted only on the past
+and scored on years they had not seen:
+
+| Built from | Skill on unseen years |
+|---|---|
+| Option volatility plus the long-run upward drift | **+2.3%** indices, +1% stocks |
+| ...plus 13 parameters at their best-fit weights | **-5.9%**, worse |
+| ...plus the same parameters shrunk hard | about -0.1%, harmless |
+
+No single one was reliable. The previous 20-day move had no effect at all (t = 0.1) and
+US interest rates had the most (t = -1.8, where 2 is the usual bar). So the chain
+and the drift carry the number and the rest nudge it. Raising `outlook.weights` in
+`config.yaml` makes it feel more responsive and makes it less accurate.
+
+The engine itself, against what then happened:
+
+| | finish +0.5 sd | touch +0.5 sd | finish -1 sd | 8-in-10 range held |
+|---|---|---|---|---|
+| NIFTY | 38% said, 39% happened | 67%, 65% | 12%, 12% | 80% |
+| BANKNIFTY | 35%, 40% | 65%, 64% | 13%, 12% | 80% |
+| SENSEX | 38%, 41% | 67%, 66% | 12%, 12% | 82% |
+| 20 stocks | 34%, 36% | 64%, 64% | 14%, 12% | 80% |
+
+What that does not cover:
+
+- India VIX stood in for the option chain, scaled by each asset's own volatility,
+  because old chains were not available. The live number also uses the real skew.
+- The drift was measured on the same years. If Indian equities stop rising, upside
+  chances will read a few points too high.
+- News, FII/DII and option support/resistance could not be tested. Each gets no
+  more weight than the strongest tested parameter.
+- News is scored by counting words in headlines. It gets roughly 1 in 10 wrong.
+- FII/DII is their index-futures position from NSE's daily file, not cash-market
+  buying, which NSE only serves to a browser.
+
+Prices come from Yahoo Finance, headlines from Google News and positions from NSE's
+public archive, at most once an hour. They are told which symbol you are looking at
+and nothing else; your Dhan credentials go only to Dhan. If one is down, its
+parameter reads "no data" and the scan carries on.
+
 ---
 
 ## 2. How it works

@@ -142,6 +142,13 @@ tbody tr.pick[aria-selected="true"]{background:#16243a;box-shadow:inset 3px 0 0 
 .empty{padding:52px 24px;text-align:center;color:var(--dim);font-size:13.5px}
 .empty .big{display:block;font-size:15px;color:var(--ink);margin-bottom:6px;font-weight:600}
 
+/* ---- outlook ------------------------------------------------------------ */
+.oddsrow{display:flex;flex-wrap:wrap;gap:16px 36px}
+.odds{max-width:270px} .odds .v{font-size:34px;font-weight:650;line-height:1.15}
+.odds .k{color:var(--dim);font-size:13px;margin-top:3px} .odds .k b{color:var(--ink)}
+.heads{margin:0;padding:0 16px 14px;list-style:none;font-size:13px}
+.heads li{padding:5px 0} .heads a{color:var(--ink)}
+
 /* ---- dialog ------------------------------------------------------------- */
 dialog{border:1px solid var(--hair);border-radius:14px;background:var(--surface);
   color:var(--ink);padding:0;width:min(460px,calc(100vw - 32px));
@@ -179,7 +186,7 @@ dialog footer{display:flex;gap:9px;padding:14px 18px;border-top:1px solid var(--
            placeholder="RELIANCE" spellcheck="false">
     <datalist id="stkList"></datalist></div>
 
-  <div style="width:168px">
+  <div style="width:196px">
     <label class="sr" for="expiry">Expiry</label>
     <select id="expiry"><option>loading…</option></select></div>
 
@@ -203,6 +210,8 @@ dialog footer{display:flex;gap:9px;padding:14px 18px;border-top:1px solid var(--
       <button role="radio" aria-checked="true" data-v="bullish">Bullish</button>
       <button role="radio" aria-checked="false" data-v="bearish">Bearish</button>
       <button role="radio" aria-checked="false" data-v="neutral">Neutral</button></div>
+    <label for="level">Where do you expect <span id="levelName">NIFTY</span> at expiry?</label>
+    <input id="level" type="number" step="any" min="0" placeholder="your target, e.g. 25600">
     <div class="lbl">I want to</div>
     <div class="seg" id="act" role="radiogroup" aria-label="Buy or sell">
       <button role="radio" aria-checked="true" data-v="sell">Sell options</button>
@@ -228,7 +237,8 @@ dialog footer{display:flex;gap:9px;padding:14px 18px;border-top:1px solid var(--
 
   <div class="lbl">Rank by</div>
   <div class="seg" id="sort" role="radiogroup" aria-label="Ranking">
-    <button role="radio" aria-checked="true" data-v="pop">Probability</button>
+    <button role="radio" aria-checked="true" data-v="target">At target</button>
+    <button role="radio" aria-checked="false" data-v="pop">Probability</button>
     <button role="radio" aria-checked="false" data-v="ev">EV / margin</button></div>
 
   <details class="adv">
@@ -240,7 +250,7 @@ dialog footer{display:flex;gap:9px;padding:14px 18px;border-top:1px solid var(--
     <div id="vrpBox"><label for="vrp">Variance risk premium</label>
       <input id="vrp" type="number" step="0.01" min="0" max="0.9" value="0.12"></div>
     <label for="minpop">Minimum probability of profit</label>
-    <input id="minpop" type="number" step="0.05" min="0" max="1" value="0.60">
+    <input id="minpop" type="number" step="0.05" min="0" max="1" value="0.40">
     <div class="lbl">Fills</div>
     <div class="seg" id="fills" role="radiogroup" aria-label="Fill model">
       <button role="radio" aria-checked="true" data-v="touch">Touch</button>
@@ -257,6 +267,7 @@ dialog footer{display:flex;gap:9px;padding:14px 18px;border-top:1px solid var(--
   <div id="err" role="alert" aria-live="assertive"></div>
   <div id="advice"></div>
   <div id="facts"></div>
+  <div id="look"></div>
   <div id="result">
     <div class="card"><div class="empty"><span class="big">Nothing scanned yet</span>
       Set your view on the left and press Run scan. Tick <b>Dry run, no broker</b> to
@@ -303,7 +314,7 @@ const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const CSRF='__CSRF__';
 const hdrs={'Content-Type':'application/json','X-Optionscan-Token':CSRF};
 const pick={mode:'direction',dir:'bullish',act:'sell',meas:'real_world',
-            fills:'touch',sort:'pop',rsrc:'auto',kind:'index'};
+            fills:'touch',sort:'target',rsrc:'auto',kind:'index'};
 
 /* Segmented controls are radio groups: one press, one selection, and the
    selected one is announced rather than only coloured. */
@@ -315,7 +326,13 @@ for(const id of ['mode','dir','act','meas','fills','sort','rsrc','kind']){
     pick[id]=b.dataset.v;
     if(id==='meas') $('#vrpBox').style.display = pick.meas==='real_world'?'':'none';
     if(id==='mode'){ $('#dirBox').style.display   = pick.mode==='direction'?'':'none';
-                     $('#rangeBox').style.display = pick.mode==='range'?'':'none'; }
+                     $('#rangeBox').style.display = pick.mode==='range'?'':'none';
+                     // A band has no single target to rank by.
+                     $('#sort [data-v=target]').style.display = pick.mode==='direction'?'':'none';
+                     $(`#sort [data-v=${pick.mode==='direction'?'target':'pop'}]`).click(); }
+    // At 60% every trade is at full profit well short of the target, so ranking
+    // by it needs room; the other rankings keep the usual floor.
+    if(id==='sort') $('#minpop').value = pick.sort==='target'?'0.40':'0.60';
     if(id==='rsrc') $('#rmanual').style.display = pick.rsrc==='manual'?'':'none';
     if(id==='kind'){ $('#idxBox').style.display = pick.kind==='index'?'':'none';
                      $('#stkBox').style.display = pick.kind==='stock'?'':'none';
@@ -428,10 +445,13 @@ $('#stkPick').addEventListener('input',()=>{
 
 async function expiries(){
   const s=$('#expiry');
+  $('#levelName').textContent=instrument()||'the stock';
   try{
     const r=await (await fetch('/api/expiries?synthetic='+$('#syn').checked
       +'&instrument='+encodeURIComponent(instrument()))).json();
-    s.innerHTML=(r.expiries||[]).map(e=>`<option>${esc(e)}</option>`).join('')
+    const month=e=>/^\d{4}-/.test(e||'')&&e.slice(0,7);   // last expiry of a month is the monthly
+    s.innerHTML=(r.expiries||[]).map((e,i,a)=>`<option value="${esc(e)}">${esc(e)}${
+      month(e)&&month(e)!==month(a[i+1])?' · monthly':''}</option>`).join('')
       || `<option>${r.error?'unavailable':'none'}</option>`;
     // An expiry list that will not load is nearly always the token, so say so
     // here instead of waiting for the scan to fail.
@@ -459,7 +479,7 @@ $('#go').onclick=async()=>{
   const b=$('#go'); b.disabled=true; b.textContent='Scanning…';
   // Clear old results immediately. Leaving them up during a scan lets a stale
   // table be read as the result of the inputs now showing on the left.
-  for(const id of ['#err','#advice','#facts','#mom','#diag']) $(id).innerHTML='';
+  for(const id of ['#err','#advice','#facts','#look','#mom','#diag']) $(id).innerHTML='';
   DATA=null;
   $('#result').innerHTML='<div class="card"><div class="empty">Reading the chain…</div></div>';
   try{
@@ -474,7 +494,11 @@ $('#go').onclick=async()=>{
           $('#result').innerHTML=''; return; }
         payload.range=lo+'-'+hi;
       }
-    } else { payload.direction=pick.dir; payload.action=pick.act; }
+    } else {
+      payload.direction=pick.dir; payload.action=pick.act; payload.target=$('#level').value;
+      if(!payload.target){ showError(`Enter the level you expect ${instrument()} to be at on expiry.`);
+        $('#result').innerHTML=''; $('#level').focus(); return; }
+    }
     const res=await fetch('/api/scan',{method:'POST',
       headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     const d=await res.json();
@@ -516,6 +540,7 @@ function render(d){
     <div class="fact"><div class="k">Passed filters</div><div class="v num">${m.candidates.toLocaleString('en-IN')}</div></div>
     ${band}</div></div>`;
 
+  outlook(m);
   momentum(m.momentum);
   diagnostics(m);
 
@@ -527,7 +552,8 @@ function render(d){
     return;
   }
 
-  const rangeCols=m.range?'<th>Worst in band</th>':'';
+  const lv=m.outlook.level;
+  const rangeCols=m.range?'<th>Worst in band</th>':lv?`<th>At ${pt(lv)}</th>`:'';
   $('#result').innerHTML=`
     <div class="card"><header><h2>Payoff at expiry</h2>
       <span class="note" style="margin:0" id="chartName"></span></header>
@@ -553,11 +579,12 @@ function render(d){
           <td class="num down">${inr(r.max_loss)}</td>
           <td class="num down">${inr(r.cvar5)}</td>
           <td class="num">${inr(r.margin)}</td>
-          ${m.range?`<td class="num ${r.min_pnl_in_range>0?'up':'down'}">${inr(r.min_pnl_in_range)}</td>`:''}
+          ${m.range?`<td class="num ${r.min_pnl_in_range>0?'up':'down'}">${inr(r.min_pnl_in_range)}</td>`
+            :lv?`<td class="num up">${inr(r.pnl_at_level)}</td>`:''}
           <td class="num">${r.greeks.delta.toFixed(1)}</td>
           <td class="num">${Math.round(r.greeks.theta)}</td>
           <td class="num">${inr(r.entry_costs)}</td></tr>
-        <tr><td class="legs" colspan="${m.range?13:12}">${r.legs.map(l=>
+        <tr><td class="legs" colspan="${rangeCols?13:12}">${r.legs.map(l=>
           `<b>${l.qty>0?'+':'−'}${Math.abs(l.qty)}</b> × ${Math.round(l.strike)} ${l.right}
            @ ${l.fill.toFixed(2)}`).join(' &nbsp;·&nbsp; ')}
           &nbsp;│&nbsp; break-even ${r.breakevens.map(x=>pt(x)).join(' and ')||'none'}
@@ -569,6 +596,46 @@ function render(d){
     tr.onkeydown=e=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); select(+tr.dataset.i); } };
   });
   select(0);
+}
+
+/* The odds of the user's level, the scanner's own target, and what moved both. */
+function outlook(m){
+  const o=m.outlook, nm=esc(m.instrument), side=o.level>=m.spot?'above':'below';
+  const big=(n,k)=>`<div class="odds"><div class="v num">${n}</div><div class="k">${k}</div></div>`;
+  const pts=n=>n===null?'<span style="color:var(--faint)">no data</span>'
+    :`<span class="${n>=0?'up':'down'}">${n>=0?'+':'−'}${Math.abs(n)<9.5?Math.abs(n).toFixed(1):pt(Math.abs(n))} pts</span>`;
+  const onWay=o.levels.filter(l=>l.on_the_way);
+  $('#look').innerHTML=`<div class="card">
+    <header><h2>Where ${nm} is heading by expiry</h2></header>
+    <div class="pad">
+      <div class="oddsrow">
+        ${o.level?big(Math.round(o.finish*100)+'%',`chance it finishes at or ${side} <b>${pt(o.level)}</b>`)
+          +big(Math.round(o.touch*100)+'%',`chance it touches ${pt(o.level)} at some point before expiry`):''}
+        ${big(pt(o.target),`scanner's own target. 8 times in 10 it should finish between <b>${pt(o.low)}</b> and <b>${pt(o.high)}</b>`)}
+      </div>
+      ${o.level?`<p class="note">The option chain alone gives ${Math.round(o.chain_finish*100)}% for finishing there.
+        ${onWay.length?`On the way: ${onWay.map(l=>`${esc(l.label.toLowerCase())} at <b>${pt(l.at)}</b>`).join(', ')}.`
+          :'No major option strike or recent high or low stands in the way.'}</p>`:''}
+    </div>
+    <div class="callout warn" style="margin:0 16px 16px"><span class="ic">▲</span><div>
+      <b>This is odds, not a promise.</b> Nobody can predict a month of ${nm} reliably, this scanner
+      included. Checked against 2009–2026, a level given about a 38% chance was reached about 39% of
+      the time, which also means it failed 6 times in 10. Size every trade for its max loss, not for
+      the target.</div></div>
+    <div class="scroll"><table><thead><tr><th class="l">How it gets from ${pt(m.spot)} to ${pt(o.target)}</th><th class="l">Reading now</th>
+      <th>Effect</th><th class="l">Evidence</th></tr></thead>
+      <tbody>${o.why.map(w=>`<tr><td class="l">${esc(w.label)}</td><td class="l" style="white-space:normal">${esc(w.reading)}</td>
+        <td class="num">${pts(w.points)}</td>
+        <td class="l" style="color:var(--dim)">${w.tested?'tested 2009–2026':'untested, kept small'}</td></tr>`).join('')}</tbody></table></div>
+    <p class="note" style="padding:12px 16px;margin:0">The effects are small on purpose. The option chain already
+      carries nearly everything known about ${nm}; giving these parameters bigger weights made past forecasts worse.
+      Recalculated on every scan, from data at most an hour old.</p>
+    ${o.headlines.length?`<details style="border-top:1px solid var(--hair)"><summary style="padding:13px 16px;cursor:pointer;font-size:12px;color:var(--dim)">
+      Latest headlines it read</summary><ul class="heads">${o.headlines.map(h=>`<li>
+        <span class="${h.score>0?'up':'down'}">${h.score>0?'▲ good':'▼ bad'}</span>
+        ${/^https:/.test(h.link)?`<a href="${esc(h.link)}" target="_blank" rel="noopener noreferrer">${esc(h.title)}</a>`:esc(h.title)}
+        <span style="color:var(--faint)">${esc(h.date)}</span></li>`).join('')}</ul></details>`:''}
+  </div>`;
 }
 
 function momentum(mo){
@@ -659,7 +726,10 @@ function chart(r){
        stroke="${C('warn')}" stroke-width="1" stroke-dasharray="3 3"/>
      <text x="${sx(b).toFixed(1)}" y="${T+12}" fill="${C('warn')}" font-size="10"
        text-anchor="middle">break-even</text>`).join('');
-  const fx=sx(m.forward);
+  const fx=sx(m.forward), lv=m.outlook.level;
+  const mark=lv>x0&&lv<x1?`<line x1="${sx(lv).toFixed(1)}" x2="${sx(lv).toFixed(1)}" y1="${T}" y2="${B2}"
+      stroke="${C('ink')}" stroke-width="1.5"/>
+    <text x="${(sx(lv)+6).toFixed(1)}" y="${B1-6}" fill="${C('ink')}" font-size="11">your target ${pt(lv)}</text>`:'';
 
   $('#plot').innerHTML=`<div class="tip" id="tip"></div>
   <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Payoff at expiry and the chain's probability density">
@@ -671,7 +741,7 @@ function chart(r){
       <clipPath id="clipUp"><rect x="0" y="${T}" width="${W}" height="${Math.max(0,z-T)}"/></clipPath>
       <clipPath id="clipDn"><rect x="0" y="${z}" width="${W}" height="${Math.max(0,B1-z)}"/></clipPath>
     </defs>
-    ${bandRect}${grid}${be}
+    ${bandRect}${grid}${be}${mark}
     <path d="${area}" fill="${C('profit')}" opacity=".22" clip-path="url(#clipUp)"/>
     <path d="${area}" fill="${C('loss')}"   opacity=".22" clip-path="url(#clipDn)"/>
     <polyline points="${line}" fill="none" stroke="${C('profit')}" stroke-width="2"
