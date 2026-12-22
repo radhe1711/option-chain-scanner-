@@ -1,4 +1,4 @@
-# Builds the double-clickable Windows executable.
+# Builds the Windows installer.
 #
 # The scanner is a Windows desktop tool, and a Windows binary cannot be built
 # anywhere else, so the build runs on a Windows runner. Push a tag to publish a
@@ -56,10 +56,20 @@ jobs:
 
       - run: python -m PyInstaller --noconfirm --clean optionscan.spec
 
+      - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DVersion=${{ github.ref_name }}" installer.iss'
+
+      # Everything above can pass on a build that never opens. This installs it and
+      # uses it the way a person would, from the desktop icon.
+      - name: Install it, open it from the desktop, scan, close
+        run: ./.github/smoke.ps1
+
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: NIFTY-Option-Scanner-windows
-          path: dist/NIFTY-Option-Scanner.exe
+          path: |
+            dist/NIFTY-Option-Scanner-Setup.exe
+            dist/screenshot.png
 
       # A tag can reach this workflow with the release already created: making
       # a release in the GitHub web UI creates the tag, which fires this run,
@@ -75,4 +85,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-          ASSET: dist/NIFTY-Option-Scanner.exe
+          ASSET: dist/NIFTY-Option-Scanner-Setup.exe

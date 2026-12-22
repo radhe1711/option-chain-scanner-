@@ -1,9 +1,10 @@
-"""Entry point for the packaged one-file build: start the local UI and open it.
+"""Entry point of the packaged Windows app."""
+import os
+import sys
 
-A double-clicked executable gets no command line, so the browser has to be
-opened for the user. Everything else is app.main's own argument handling.
-"""
 from optionscan.app import main
 
 if __name__ == "__main__":
-    main(["--open"])
+    # With no console there is nowhere to print, and Windows hands over None.
+    sys.stdout = sys.stderr = sys.stdout or open(os.devnull, "w")
+    main(["--window"])

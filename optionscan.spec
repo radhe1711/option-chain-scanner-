@@ -1,4 +1,6 @@
-# PyInstaller build of the scanner as one self-contained executable.
+# PyInstaller build of the scanner as a folder, which installer.iss then packs.
+# A folder rather than one file: a one-file build unpacks itself on every start,
+# several seconds with nothing on screen.
 #
 # A .spec rather than a command line because --add-data uses ';' on Windows and
 # ':' elsewhere, and getting that wrong produces a build that only fails at
@@ -20,8 +22,11 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 exe = EXE(
-    pyz, a.scripts, a.binaries, a.datas, [],
+    pyz, a.scripts, [],
+    exclude_binaries=True,
     name="NIFTY-Option-Scanner",
-    console=True,          # the window carries the URL and any startup error
+    console=False,
+    icon="icon.ico",
     upx=False,
 )
+COLLECT(exe, a.binaries, a.datas, name="NIFTY-Option-Scanner", upx=False)

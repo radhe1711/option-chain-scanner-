@@ -8,25 +8,29 @@ Every suggestion is defined-risk. No naked legs are ever produced.
 
 ## Download and run it (Windows, no Python needed)
 
-1. Download `NIFTY-Option-Scanner.exe` from
-   [Releases](https://github.com/radhe1711/option-chain-scanner-/releases).
-2. Double-click it. A small console window opens with the address in it, and
-   your browser goes to the scanner by itself.
-3. Tick **Dry run, no broker** and press Scan. That works straight away, on a
-   generated chain, with no credentials and no account.
-4. For the live chain, press **Dhan** in the top bar and enter your client id
-   and today's access token. **Your credentials are never written to your computer.** What you type lives in the
-   program's memory and is gone when you close it.
+1. Download `NIFTY-Option-Scanner-Setup.exe` from
+   [Releases](https://github.com/radhe1711/option-chain-scanner-/releases) and run it.
+2. Open **Option Structure Scanner** from your desktop or Start menu. It has its own
+   window; closing that window closes the program.
+3. Tick **Dry run, no broker** and press **Run scan** to try it with no account.
+4. For the live chain, press **Dhan** in the top bar and enter your client id and
+   today's access token. **Your credentials are never written to your computer.** What
+   you type lives in the program's memory and is gone when you close it.
 
-Windows SmartScreen flags any unsigned executable. **More info -> Run anyway.**
-Nothing is hidden: the build runs on a GitHub Windows runner from
-[.github/workflows/build-windows.yml](.github/workflows/build-windows.yml), it
-runs the full test suite first, and the executable it attaches to the release is
-built from the tagged commit.
+To update, run the newer Setup. It replaces the old version; the version you have is
+shown beside the name at the top. To remove it, use Windows Settings > Apps.
 
-Keep the console window open while you use the scanner. Closing it stops the
-server. Nothing is installed and nothing is left behind except the credential
-file you choose to save.
+Windows SmartScreen flags any installer that is not signed. **More info -> Run anyway.**
+The build runs on a GitHub Windows runner from
+[.github/workflows/build-windows.yml](.github/workflows/build-windows.yml): it runs the
+test suite, installs the result, opens it from the desktop icon and runs a scan before
+anything is published.
+
+The window is drawn by Microsoft's WebView2, which Windows 11 includes and Windows 10
+normally has. Without it the scanner says so and opens in your browser instead.
+
+If you used a version before this one, delete the old `NIFTY-Option-Scanner.exe` from
+Downloads. That one is a loose file, so the installer cannot replace it.
 
 ## Run it
 
@@ -39,7 +43,7 @@ optionscan-ui --open              # opens http://127.0.0.1:8000
 `pip install -r requirements.txt` and `python -m optionscan.app` still work and
 do the same thing. Installing the package additionally puts three commands on
 the PATH, and those commands find `config.yaml` without being run from this
-folder, which is what makes a desktop shortcut possible.
+folder. `optionscan-ui --window` opens the app window on Windows.
 
 | Command | What it does |
 |---|---|
@@ -55,17 +59,6 @@ beats the file.
 
 Tick **Dry run, no broker** to try the whole thing immediately with a generated
 chain and no credentials.
-
-### Desktop shortcut
-
-A shortcut can point straight at `optionscan-ui.exe` with the argument `--open`.
-On Windows:
-
-```powershell
-$exe = Join-Path (python -c "import sysconfig;print(sysconfig.get_path('scripts'))") 'optionscan-ui.exe'
-$s = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'NIFTY Option Scanner.lnk'))
-$s.TargetPath = $exe; $s.Arguments = '--open'; $s.Save()
-```
 
 The window has your view on the left, the ranked table on the right, and a
 payoff chart with the probability distribution underneath it. Click any row to

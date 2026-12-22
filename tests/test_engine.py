@@ -419,3 +419,29 @@ def test_the_page_says_which_version_it_is():
     from optionscan import app as webapp
     page = webapp.app.test_client().get("/").data.decode("utf-8")
     assert "__VERSION__" not in page and f">{__version__}</span>" in page
+
+
+@pytest.mark.parametrize("renderer,uses_browser", [("edgechromium", False), ("mshtml", True)])
+def test_the_app_window_shows_a_live_page(monkeypatch, renderer, uses_browser):
+    """In its own window, or in the browser on a PC that cannot draw it there."""
+    import sys
+    import types
+    import requests
+    from optionscan import app as webapp
+    seen = {}
+
+    def start(func, debug):
+        seen["page"] = requests.get(seen["url"], timeout=5).text
+        func()
+
+    monkeypatch.setitem(sys.modules, "webview", types.SimpleNamespace(
+        settings={}, renderer=renderer, start=start,
+        create_window=lambda title, url, **k: seen.update(url=url) or types.SimpleNamespace(
+            load_html=lambda h: seen.update(note=h))))
+    monkeypatch.setattr(webapp.webbrowser, "open", lambda u: seen.update(browser=u))
+    monkeypatch.setattr(webapp.settings, "load_env", lambda: None)
+    webapp.main(["--window"])
+    assert "Where do you expect" in seen["page"]
+    assert (seen.get("browser") == seen["url"]) is uses_browser
+    with pytest.raises(requests.ConnectionError):          # closing it stops the server's loop
+        requests.get(seen["url"], timeout=1)
