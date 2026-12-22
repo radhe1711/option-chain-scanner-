@@ -171,7 +171,8 @@ dialog footer{display:flex;gap:9px;padding:14px 18px;border-top:1px solid var(--
 </style></head><body>
 
 <div class="bar">
-  <div class="brand"><span class="dot"></span><h1>Option Structure Scanner</h1></div>
+  <div class="brand"><span class="dot"></span><h1>Option Structure Scanner</h1>
+    <span class="num" style="font-size:11px;color:var(--dim)">__VERSION__</span></div>
 
   <div class="seg" id="kind" role="radiogroup" aria-label="Instrument type" style="width:150px">
     <button role="radio" aria-checked="true" data-v="index">Index</button>
@@ -663,7 +664,8 @@ function momentum(mo){
 }
 
 function diagnostics(m){
-  const risky = m.mass_outside>0.02 || Math.abs(m.martingale_err)>2;
+  // Calls and puts that disagree by more than a strike are stale or thin quotes.
+  const risky = m.mass_outside>0.02 || Math.abs(m.martingale_err)>2 || m.parity_resid>m.strike_step;
   $('#diag').innerHTML=`<div class="card"><details${risky?' open':''}>
     <summary style="padding:13px 16px;cursor:pointer;font-size:12px;color:var(--dim)">
       Calibration ${risky?'<span class="down">— check this one</span>':'— all nominal'}</summary>

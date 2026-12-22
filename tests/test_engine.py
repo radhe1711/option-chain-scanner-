@@ -394,3 +394,28 @@ def test_pop_tie_is_broken_by_edge_not_by_rounding():
     assert key(better) > key(worse)
     # A real difference in probability still wins, as it should.
     assert key({"pop": 0.94, "ev_per_margin": 0.0}) > key(better)
+
+
+def test_a_second_scanner_does_not_hide_behind_an_older_one(monkeypatch, capsys):
+    """Reported: a new version was opened while the first one was still running,
+    and the browser kept showing the first one."""
+    import socket
+    from optionscan import app as webapp
+    monkeypatch.setattr(webapp.settings, "load_env", lambda: None)
+    ran = {}
+    monkeypatch.setattr(webapp.app, "run", lambda **k: ran.update(k))
+    with socket.socket() as old:
+        old.bind(("127.0.0.1", 0))
+        old.listen()
+        port = old.getsockname()[1]
+        webapp.main(["--port", str(port)])
+    assert ran["port"] > port
+    out = capsys.readouterr().out
+    assert f"http://127.0.0.1:{ran['port']}" in out and "older scanner window" in out
+
+
+def test_the_page_says_which_version_it_is():
+    from optionscan import __version__
+    from optionscan import app as webapp
+    page = webapp.app.test_client().get("/").data.decode("utf-8")
+    assert "__VERSION__" not in page and f">{__version__}</span>" in page
