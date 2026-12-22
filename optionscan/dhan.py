@@ -14,6 +14,7 @@ from .auth import access_token
 
 BASE = "https://api.dhan.co/v2"
 _MIN_GAP = 3.2
+_REFUSED = 8.0                  # how long Dhan keeps refusing, once it starts
 _recent = {}                    # request -> (when, answer)
 
 
@@ -22,8 +23,8 @@ def _post(path, token, client_id, payload, timeout=15):
     when, answer = _recent.get(key, (0.0, None))
     if time.time() - when < _MIN_GAP:
         return answer
-    # In market hours Dhan now and then refuses a request that is well inside its
-    # limits, 4 in 48 when measured, so a refusal gets one more try after the wait.
+    # Dhan refuses about every 11th different asset, however slowly they are asked
+    # for, and goes on refusing it for 4 to 7 seconds. So one more try, after that.
     for attempt in range(2):
         try:
             r = requests.post(f"{BASE}{path}", json=payload, timeout=timeout, headers={
@@ -34,7 +35,7 @@ def _post(path, token, client_id, payload, timeout=15):
                                f"again ({type(e).__name__})") from e
         if r.status_code != 429 or attempt:
             break
-        time.sleep(_MIN_GAP)
+        time.sleep(_REFUSED)
     if r.status_code == 429:
         raise RuntimeError("Dhan is refusing requests because they came too fast. Wait a few "
                            "seconds and scan again")

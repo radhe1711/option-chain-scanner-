@@ -84,6 +84,16 @@ def test_prefers_nse_over_bse_for_the_same_name():
     assert t["RELIANCE"]["scrip"] == 2885
 
 
+def test_a_bond_with_the_same_name_is_not_taken_for_the_share():
+    t = instruments.parse(master([
+        "NSE,E,25510,EQUITY,0,MOTHERSON,1,x,,,,5,NA,DEB,D1,SAMVARDHANA MOTHERSON INT",
+        "NSE,E,4204,EQUITY,0,MOTHERSON,1,x,,,,1,NA,ES,EQ,SAMVRDHNA MTHRSN INTL LTD",
+        "NSE,E,25511,EQUITY,0,MOTHERSON,1,x,,,,5,NA,DEB,D2,SAMVARDHANA MOTHERSON INT",
+        opt("NSE", "OPTSTK", "MOTHERSON", 6150, "2027-02-23", 120),
+        opt("NSE", "OPTSTK", "MOTHERSON", 6150, "2027-02-23", 122.5)]))
+    assert t["MOTHERSON"]["scrip"] == 4204
+
+
 def test_bse_only_names_still_resolve():
     rows = ["BSE,I,51,INDEX,0,SENSEX,1,x,,0,,0.05,,ID,,SENSEX",
             opt("BSE", "OPTIDX", "SENSEX", 25, "2027-02-23", 80000),

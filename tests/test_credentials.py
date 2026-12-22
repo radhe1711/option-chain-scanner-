@@ -216,6 +216,7 @@ def wire(monkeypatch):
     replies, sent = [], []
     monkeypatch.setattr(dhan, "_recent", {})
     monkeypatch.setattr(dhan, "_MIN_GAP", 0.3)
+    monkeypatch.setattr(dhan, "_REFUSED", 0.0)
     monkeypatch.setattr(dhan.requests, "post", lambda url, json, headers, **k: (
         sent.append((json["Expiry"], headers["access-token"])) or replies.pop(0)))
     return replies, sent

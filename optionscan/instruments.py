@@ -29,7 +29,7 @@ MAX_AGE_DAYS = 7
 # Column positions in the master. Named here so a reader can check them against
 # the header row rather than counting commas.
 C_EXCH, C_SEG, C_SECID, C_INSTR = 0, 1, 2, 3
-C_SYMBOL, C_LOT, C_EXPIRY, C_STRIKE = 5, 6, 8, 9
+C_SYMBOL, C_LOT, C_EXPIRY, C_STRIKE, C_SERIES = 5, 6, 8, 9, 14
 
 OPTION_KINDS = {"OPTIDX": "index", "OPTSTK": "stock"}
 
@@ -74,7 +74,10 @@ def parse(text):
             d["_strikes"].setdefault(r[C_EXPIRY], []).append(r[C_STRIKE])
         elif r[C_INSTR] in ("INDEX", "EQUITY"):
             # The option chain is asked for by the UNDERLYING's security id.
-            ids.setdefault(key, r[C_SECID])
+            # A company's bonds can carry the same name as its share, and come first:
+            # MOTHERSON. The share is the one in series EQ.
+            if key not in ids or r[C_SERIES] == "EQ":
+                ids[key] = r[C_SECID]
 
     built = {}
     for (exch, sym), d in rows.items():
