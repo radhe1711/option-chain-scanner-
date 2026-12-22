@@ -78,8 +78,10 @@ def margin_required(K, P, qty, rights, lot, spot, exposure):
     comes to for a defined-risk position. Within about 2% of Dhan's calculator for
     spreads, condors and butterflies; 16-31% too high for backspreads.
 
-    shortcut: SPAN is taken as the full worst payoff and expiry-day extras are left
-    out; ask Dhan's margincalculator/multi if an exact figure is ever needed.
+    shortcut: SPAN is taken as the full worst payoff, and the delivery margin on a
+    stock's in-the-money bought legs in its last four trading days is left out (2% of
+    contract value on the first of them); ask Dhan's margincalculator/multi if an
+    exact figure is ever needed.
     """
     worst = _pnl_at(K, K, lot * qty, rights, np.zeros(len(K))).min(1)
     return (lot * (P * np.maximum(qty, 0)).sum(1)

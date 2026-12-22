@@ -529,7 +529,7 @@ function render(d){
   /* Advisories. The POP warning is advice, not a failure, so it does not wear
      the error colour -- a red box that is always there stops being read. */
   let adv='';
-  const live=m.expiry!=='synthetic', rough=m.parity_resid>m.strike_step || m.neg_mass>0.01;
+  const live=m.expiry!=='synthetic', rough=m.parity_resid>m.strike_step/4 || m.neg_mass>0.01;
   if(live && !m.market_open) adv+=`<div class="callout crit"><span class="ic">!</span><div>
     <b>The market is closed.</b> These are leftover prices from the last session, and many of
     them could not be traded now. Use this for practice only and scan again after 9:15.</div></div>`;
@@ -617,7 +617,10 @@ function render(d){
       </tbody></table></div>
       <p class="note" style="padding:12px 16px;margin:0">Margin is estimated the way NSE sets it:
         premium of the bought legs, exposure on each short lot, and the worst payoff. Check it in
-        Dhan before you place the trade.</p></div>`;
+        Dhan before you place the trade.${m.kind==='stock' && m.days<8 ? ` <b>This stock option is
+        close to expiry:</b> in the last four trading days Dhan also blocks a delivery margin on
+        every bought option that is in the money. It starts near 2% of the contract value and
+        rises each day, and it is not included here.`:''}</p></div>`;
 
   $$('#result tbody tr.pick').forEach(tr=>{
     tr.onclick=()=>select(+tr.dataset.i);
@@ -692,7 +695,7 @@ function momentum(mo){
 
 function diagnostics(m){
   // Calls and puts that disagree by more than a strike are stale or thin quotes.
-  const risky = m.mass_outside>0.02 || Math.abs(m.martingale_err)>2 || m.parity_resid>m.strike_step || m.neg_mass>0.01;
+  const risky = m.mass_outside>0.02 || Math.abs(m.martingale_err)>2 || m.parity_resid>m.strike_step/4 || m.neg_mass>0.01;
   $('#diag').innerHTML=`<div class="card"><details${risky?' open':''}>
     <summary style="padding:13px 16px;cursor:pointer;font-size:12px;color:var(--dim)">
       Calibration ${risky?'<span class="down">— check this one</span>':'— all nominal'}</summary>

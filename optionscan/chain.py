@@ -180,7 +180,7 @@ def fit_smile(ivs, forward, T, min_strikes):
         cannot decide it;
       * then stronger until no strike is given a negative probability.
 
-    The same chains then misplace 0.4%, and 1.7% at worst.
+    The same chains then misplace 0.5%, and 1.5% at worst.
 
     Only strikes within 4 standard deviations are used. NIFTY quotes options 21 of
     them away a week before expiry, at a few paise, and left in they pulled the whole
