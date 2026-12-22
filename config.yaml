@@ -83,11 +83,17 @@ costs:
   gst: 0.18                       # on brokerage + exchange + SEBI only
   brokerage_per_order: 20.0
 
-# Margin = premium of the bought legs + this share of the contract value for every
-# short lot + the worst payoff at expiry. A hedge does not reduce the middle part.
+# Margin = premium of the bought legs + `exposure` x the contract value for every short
+# lot + SPAN, the worst of NSE's 16 scenarios one day ahead. A hedge does not reduce the
+# middle part. price_scan and vol_scan are NSE's minimum moves in those scenarios; a
+# volatile asset gets more. The _stock ones are for single stocks.
 margin:
-  exposure: 0.02            # index options
-  exposure_stock: 0.035     # single stocks
+  exposure: 0.02
+  exposure_stock: 0.035
+  price_scan: 0.093
+  price_scan_stock: 0.142
+  vol_scan: 0.04
+  vol_scan_stock: 0.10
 
 scan:
   band_sigma: 2.0           # anchor strikes searched, in ATM sigmas from the forward

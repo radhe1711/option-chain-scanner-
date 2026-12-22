@@ -491,6 +491,29 @@ def test_margin_matches_the_brokers_figure_for_the_reported_trade():
     assert got[0] == 6500.0
 
 
+def test_backspread_margin_follows_the_span_scenarios():
+    """Dhan's own SPAN for two NIFTY 12 Jan backspreads on 22 Dec 2026: Rs 6,171 and Rs 4,730.
+    The worst payoff at expiry, used before, says Rs 26,000 for both."""
+    oc, spot = synthetic.build()
+    df, fwd, dfac, tv, _ = cli.calibrate(CFG, oc, spot, T_["T"])
+    strikes = np.sort(df.strike.to_numpy(float))
+    atm = float(np.sqrt(tv(0.0) / T_["T"]))
+    span = payoff.span_values(strikes, fwd, spot, tv, T_["T"], dfac, atm, CFG["margin"])
+
+    def margin(legs, **kw):
+        K, qty, rights = zip(*legs)
+        return payoff.margin_required(np.array([K], float), np.zeros((1, len(K))), np.array(qty, float),
+                                      rights, 65, fwd, 0.0, **kw)[0]
+    a = strikes[np.argmin(abs(strikes - fwd))]
+    spread = [(a, -1, "PE"), (a - 200, 1, "PE")]
+    back = [(a, -1, "CE"), (a + 400, 2, "CE")]
+    assert margin(spread, span=span) == pytest.approx(margin(spread), rel=0.05)      # the full width
+    assert margin(back) == 26000.0
+    assert 0 < margin(back, span=span) < 0.6 * 26000.0
+    # A bare short option blocks about the 9.3% scan range, not an unlimited loss.
+    assert margin([(a, -1, "CE")], span=span) == pytest.approx(0.093 * spot * 65, rel=0.35)
+
+
 def test_a_stale_quote_cannot_produce_a_trade_that_never_loses():
     t = dict(T_, forward=25600.0, T=7.3 / 365)
     cfg = yaml.safe_load(open("config.yaml"))
@@ -515,11 +538,18 @@ def test_a_stale_quote_cannot_produce_a_trade_that_never_loses():
 @pytest.mark.parametrize("when,is_open", [
     ("2026-12-22 08:14", False), ("2026-12-22 09:15", True), ("2026-12-22 15:30", True),
     ("2026-12-22 15:31", False), ("2026-12-26 11:00", False),
+    ("2026-12-24 11:00", True), ("2026-12-25 11:00", False), ("2027-10-29 11:00", False),
 ])
 def test_market_hours(when, is_open):
     import datetime as dt
     from optionscan import momentum
     assert momentum.market_open(dt.datetime.fromisoformat(when)) is is_open
+
+
+def test_every_listed_holiday_is_a_weekday():
+    import datetime as dt
+    from optionscan import momentum
+    assert all(dt.date.fromisoformat(d).weekday() < 5 for d in momentum.HOLIDAYS)
 
 
 # --- found by scanning every asset on NSE's closing prices, 21 Dec 2026 ----

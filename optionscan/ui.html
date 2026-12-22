@@ -30,7 +30,7 @@ h2{font-size:13px;margin:0;font-weight:600;color:var(--dim);
   text-transform:uppercase;letter-spacing:.07em}
 
 /* ---- top bar ------------------------------------------------------------ */
-.bar{position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:14px;
+.bar{position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:10px;
   flex-wrap:wrap;padding:10px 18px;background:var(--surface);
   border-bottom:1px solid var(--hair)}
 .brand{display:flex;align-items:center;gap:9px;margin-right:4px}
@@ -43,6 +43,7 @@ h2{font-size:13px;margin:0;font-weight:600;color:var(--dim);
   border:1px solid var(--hair);background:var(--sunk);color:var(--dim);font-size:12px;
   cursor:pointer}
 .chip:hover{background:var(--raised);color:var(--ink)}
+.chip[hidden]{display:none}
 .chip .led{width:7px;height:7px;border-radius:50%;background:var(--faint);flex:none}
 .chip.ok .led{background:var(--good)} .chip.bad .led{background:var(--crit)}
 .chip.ok{color:var(--ink)} .chip.bad{color:#ffb9b9;border-color:rgba(220,60,61,.5)}
@@ -174,11 +175,11 @@ dialog footer{display:flex;gap:9px;padding:14px 18px;border-top:1px solid var(--
   <div class="brand"><span class="dot"></span><h1>Option Structure Scanner</h1>
     <span class="num" style="font-size:11px;color:var(--dim)">__VERSION__</span></div>
 
-  <div class="seg" id="kind" role="radiogroup" aria-label="Instrument type" style="width:150px">
+  <div class="seg" id="kind" role="radiogroup" aria-label="Instrument type" style="width:128px">
     <button role="radio" aria-checked="true" data-v="index">Index</button>
     <button role="radio" aria-checked="false" data-v="stock">Stock</button></div>
 
-  <div id="idxBox" style="width:150px">
+  <div id="idxBox" style="width:128px">
     <label class="sr" for="idxPick">Index</label>
     <select id="idxPick"><option>NIFTY</option></select></div>
   <div id="stkBox" style="width:160px;display:none">
@@ -194,6 +195,9 @@ dialog footer{display:flex;gap:9px;padding:14px 18px;border-top:1px solid var(--
   <div class="grow"></div>
   <div class="quote"><span class="k">Spot</span><span class="v num" id="qSpot">—</span></div>
   <div class="quote"><span class="k">ATM IV</span><span class="v num" id="qIv">—</span></div>
+  <a class="quote" id="qVixLink" href="#vixCard" title="Open the range calculator"
+     style="color:inherit;text-decoration:none"><span class="k">India VIX</span>
+    <span class="v num" id="qVix">—</span></a>
   <button class="chip" id="credChip" aria-haspopup="dialog">
     <span class="led"></span><span id="credChipText">Dhan: checking…</span></button>
 </div>
@@ -264,6 +268,8 @@ dialog footer{display:flex;gap:9px;padding:14px 18px;border-top:1px solid var(--
 
   <label class="check"><input type="checkbox" id="syn"> Dry run, no broker</label>
   <button class="run" id="go">Run scan</button>
+  <button type="button" class="chip" id="liveChip" hidden title="Pause or resume the live prices"
+    style="margin-top:12px;width:100%;justify-content:center"><span class="led"></span><span id="liveText"></span></button>
 </form>
 
 <main>
@@ -275,6 +281,30 @@ dialog footer{display:flex;gap:9px;padding:14px 18px;border-top:1px solid var(--
     <div class="card"><div class="empty"><span class="big">Nothing scanned yet</span>
       Set your view on the left and press Run scan. Tick <b>Dry run, no broker</b> to
       try the whole thing on a generated chain with no credentials.</div></div>
+  </div>
+  <div class="card" id="vixCard" style="scroll-margin-top:76px">
+    <header><h2>NIFTY range from India VIX</h2><span class="note num" id="vixAt" style="margin:0"></span></header>
+    <div class="pad" style="display:flex;flex-wrap:wrap;gap:14px;align-items:end">
+      <div style="width:110px"><label for="vVix" style="margin-top:0">India VIX</label>
+        <input id="vVix" type="number" step="any" min="0"></div>
+      <div style="width:130px"><label for="vSpot" style="margin-top:0">NIFTY level</label>
+        <input id="vSpot" type="number" step="any" min="0"></div>
+      <div style="width:90px"><label for="vDays" style="margin-top:0">Days ahead</label>
+        <input id="vDays" type="number" step="1" min="1" value="1"></div>
+      <div style="width:250px"><div class="lbl" style="margin-top:0">Count in</div>
+        <div class="seg" id="vBasis" role="radiogroup" aria-label="Day count">
+          <button role="radio" aria-checked="true" data-v="252">Trading days</button>
+          <button role="radio" aria-checked="false" data-v="365">Calendar days</button></div></div>
+    </div>
+    <div class="facts" style="border-top:1px solid var(--hair)" aria-live="polite">
+      <div class="fact"><div class="k">Expected move</div><div class="v num" id="vPct">—</div></div>
+      <div class="fact"><div class="k">In points</div><div class="v num" id="vPts">—</div></div>
+      <div class="fact"><div class="k">Range</div><div class="v num" id="vRange">—</div></div>
+    </div>
+    <p class="note" style="padding:12px 16px;margin:0">Move = level × VIX ÷ 100 × √(days ÷
+      <span id="vN">252</span>). In theory NIFTY ends inside this range <b>68%</b> of the time.
+      Over the five years to December 2026 it did so on <b>77%</b> of days, and about 75% of the
+      time over 5 and 21 trading days. It says how far, never which way.</p>
   </div>
   <div id="mom"></div>
   <div id="diag"></div>
@@ -293,10 +323,11 @@ dialog footer{display:flex;gap:9px;padding:14px 18px;border-top:1px solid var(--
     <input id="cId" type="text" inputmode="numeric" autocomplete="off">
     <label for="cTok">Access token for today</label>
     <input id="cTok" type="password" autocomplete="off" placeholder="paste it here">
-    <p class="note">These two are all you need. Tokens last <b>24 hours</b>; copy
-      today's from web.dhan.co. A field left blank keeps what is already held.</p>
+    <p class="note">These two are all you need. Copy today's token from web.dhan.co. It lasts
+      <b>24 hours</b>, and while this program stays open it is renewed just before it runs out.
+      The old one then stops working everywhere else. A blank field keeps what is held.</p>
 
-    <div class="sep">or, instead of a token, let it fetch one</div>
+    <div class="sep">or, instead of a token, let it log in every day by itself</div>
     <label for="cPin">PIN</label>
     <input id="cPin" type="password" autocomplete="off">
     <label for="cTotp">TOTP secret (base32)</label>
@@ -321,7 +352,7 @@ const pick={mode:'direction',dir:'bullish',act:'sell',meas:'real_world',
 
 /* Segmented controls are radio groups: one press, one selection, and the
    selected one is announced rather than only coloured. */
-for(const id of ['mode','dir','act','meas','fills','sort','rsrc','kind']){
+for(const id of ['mode','dir','act','meas','fills','sort','rsrc','kind','vBasis']){
   $('#'+id).addEventListener('click',e=>{
     const b=e.target.closest('button'); if(!b) return;
     [...e.currentTarget.querySelectorAll('button')]
@@ -362,9 +393,9 @@ function chipState(d){
   c.classList.remove('ok','bad');
   if(!d){ t.textContent='Dhan: unavailable'; return; }
   const f=d.fields||{};
-  if(f.DHAN_ACCESS_TOKEN){ c.classList.add('ok'); t.textContent='Dhan: token pasted'; }
-  else if(d.token_held){ const h=Math.floor((d.token_seconds_left||0)/3600);
-    c.classList.add('ok'); t.textContent=`Dhan: token live${h?` · ${h}h left`:''}`; }
+  if(d.token_held && d.token_seconds_left!==0){ const h=Math.floor((d.token_seconds_left||0)/3600);
+    c.classList.add('ok');
+    t.textContent=d.token_seconds_left===null?'Dhan: token pasted':`Dhan: live${h?` · ${h}h left`:''}`; }
   else if(d.can_refresh){ c.classList.add('ok'); t.textContent='Dhan: will fetch a token'; }
   else { c.classList.add('bad'); t.textContent='Dhan: not connected'; }
 }
@@ -406,7 +437,7 @@ $('#credSave').onclick=async()=>{
   if(!d) return;
   for(const id of ['#cPin','#cTotp','#cTok','#cId']) $(id).value='';  // never leave secrets in the DOM
   // Loading the expiries is the real test of a login, so get out of its way.
-  dlg.close(); chipState(d); expiries();
+  dlg.close(); chipState(d); expiries(); loadVix();
 };
 
 $('#credTest').onclick=async()=>{
@@ -487,6 +518,7 @@ function showError(msg){
 let DATA=null;
 $('#go').onclick=async()=>{
   const b=$('#go'); b.disabled=true; b.textContent='Scanning…';
+  stopLive();
   // Clear old results immediately. Leaving them up during a scan lets a stale
   // table be read as the result of the inputs now showing on the left.
   for(const id of ['#err','#advice','#facts','#look','#mom','#diag']) $(id).innerHTML='';
@@ -517,9 +549,65 @@ $('#go').onclick=async()=>{
     const d=await res.json();
     if(!res.ok||d.error){ showError(d.error||'scan failed'); $('#result').innerHTML=''; return; }
     DATA=d; render(d);
+    if(!payload.synthetic) goLive(payload);
   }catch(e){ showError(String(e)); }
   finally{ b.disabled=false; b.textContent='Run scan'; }
 };
+
+/* ---- live prices ---------------------------------------------------------
+   The last scan is repeated every 5 seconds while the market is open, and once a
+   minute while it is closed, so that it wakes up by itself at 9:15. Dhan gives out
+   one chain per 3 seconds. */
+let LIVE=null;                 // {payload, timer, paused, at, fails, chosen}, or null before a scan
+const clock=()=>new Date().toLocaleTimeString('en-IN',{hour12:false});
+function stopLive(){ if(LIVE) clearTimeout(LIVE.timer); LIVE=null; $('#liveChip').hidden=true; }
+function goLive(payload){ LIVE={payload,at:clock(),fails:0}; nextLive(0); }
+function nextLive(spent){
+  const open=DATA.meta.market_open, failed=LIVE.fails, s=failed?Math.min(60,10*failed):open?5:60;
+  LIVE.timer=setTimeout(refresh,Math.max(0,s*1000-spent));
+  liveChip(failed?'bad':'ok',(failed?'Not updating · last ':open?'Live · ':'Market closed · ')+LIVE.at);
+}
+function liveChip(cls,text){
+  const c=$('#liveChip'); c.hidden=false; c.className='chip '+cls;
+  $('#liveText').textContent=text+(LIVE.paused?' · Resume':' · Pause');
+}
+$('#liveChip').onclick=()=>{
+  LIVE.paused=!LIVE.paused; clearTimeout(LIVE.timer);
+  if(LIVE.paused) liveChip('','Paused · '+LIVE.at); else refresh();
+};
+async function refresh(){
+  const mine=LIVE, t0=Date.now(); clearTimeout(mine.timer);
+  let d;
+  try{
+    const res=await fetch('/api/scan',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(mine.payload)});
+    d=await res.json();
+    if(!res.ok) throw new Error(d.error||'scan failed');
+  }catch(e){ d={error:e.message}; }
+  if(mine!==LIVE||mine.paused) return;            // a new scan or a pause came first
+  if(d.error){ showError(`These prices are from ${mine.at} and are not updating. ${d.error}`);
+    mine.fails++; nextLive(Date.now()-t0); return; }
+  if($('#err').innerHTML) $('#err').innerHTML='';
+  mine.at=clock(); mine.fails=0; redraw(d); nextLive(Date.now()-t0);
+}
+const tradeKey=r=>r.name+r.legs.map(l=>l.qty+l.right+l.strike).join();
+// New figures in place, without moving anything the user has opened, scrolled or chosen.
+function redraw(d){
+  const boxes=['#look','#result','#mom','#diag'].map($), find=q=>boxes.flatMap(b=>[...b.querySelectorAll(q)]);
+  const open=find('details').map(x=>x.open), left=find('.scroll').map(x=>x.scrollLeft);
+  const focused=document.activeElement.closest?.('#result tr.pick'), y=scrollY;
+  DATA=d; render(d);
+  find('details').forEach((x,i)=>{ if(i in open) x.open=open[i]; });
+  find('.scroll').forEach((x,i)=>{ x.scrollLeft=left[i]||0; });
+  scrollTo(scrollX,y);
+  // A trade the user clicked stays selected wherever it moves; otherwise the best one is.
+  const i=LIVE.chosen?d.rows.findIndex(r=>tradeKey(r)===LIVE.chosen):0;
+  if(!d.rows.length) return;
+  if(i>0) select(i);
+  if(i<0) $('#advice').insertAdjacentHTML('beforeend',`<div class="callout warn" id="gone"><span class="ic">▲</span><div>
+    <b>The trade you clicked has dropped off the list.</b> The chart now shows the best one.</div></div>`);
+  if(focused) $(`#result tr.pick[data-i="${Math.max(i,0)}"]`).focus({preventScroll:true});
+}
 
 function render(d){
   const m=d.meta;
@@ -531,8 +619,9 @@ function render(d){
   let adv='';
   const live=m.expiry!=='synthetic', rough=m.parity_resid>m.strike_step/4 || m.neg_mass>0.01;
   if(live && !m.market_open) adv+=`<div class="callout crit"><span class="ic">!</span><div>
-    <b>The market is closed.</b> These are leftover prices from the last session, and many of
-    them could not be traded now. Use this for practice only and scan again after 9:15.</div></div>`;
+    <b>The market is closed${m.holiday?' today for '+esc(m.holiday):''}.</b> These are leftover prices
+    from the last session, and many of them could not be traded now. Use this for practice only and
+    scan again after 9:15 on a trading day.</div></div>`;
   else if(rough) adv+=`<div class="callout crit"><span class="ic">!</span><div>
     <b>Prices in this chain do not agree with each other.</b> Some are old or thinly traded, so
     the odds and profits below are unreliable. Try a nearer expiry, or scan again in a few
@@ -616,15 +705,16 @@ function render(d){
           &nbsp;│&nbsp; STT ${inr(r.stt)}</td></tr>`).join('')}
       </tbody></table></div>
       <p class="note" style="padding:12px 16px;margin:0">Margin is estimated the way NSE sets it:
-        premium of the bought legs, exposure on each short lot, and the worst payoff. Check it in
-        Dhan before you place the trade.${m.kind==='stock' && m.days<8 ? ` <b>This stock option is
+        premium of the bought legs, exposure on each short lot, and the worst loss if the price or
+        volatility jumps tomorrow. Spreads and condors match Dhan closely; a trade that buys more
+        options than it sells can be off by 10% or more. Check it in Dhan before you place the trade.${m.kind==='stock' && m.days<8 ? ` <b>This stock option is
         close to expiry:</b> in the last four trading days Dhan also blocks a delivery margin on
         every bought option that is in the money. It starts near 2% of the contract value and
         rises each day, and it is not included here.`:''}</p></div>`;
 
   $$('#result tbody tr.pick').forEach(tr=>{
-    tr.onclick=()=>select(+tr.dataset.i);
-    tr.onkeydown=e=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); select(+tr.dataset.i); } };
+    tr.onclick=()=>choose(+tr.dataset.i);
+    tr.onkeydown=e=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); choose(+tr.dataset.i); } };
   });
   select(0);
 }
@@ -669,6 +759,39 @@ function outlook(m){
   </div>`;
 }
 
+/* ---- India VIX ----------------------------------------------------------- */
+function vixRange(){
+  const v=+$('#vVix').value, s=+$('#vSpot').value, n=+$('#vDays').value,
+    basis=+$('#vBasis [aria-checked="true"]').dataset.v, mv=v/100*Math.sqrt(n/basis);
+  const ok=v>0&&s>0&&n>0&&mv<1;
+  $('#vN').textContent=basis;
+  $('#vPct').textContent=ok?'±'+(mv*100).toFixed(2)+'%':'—';
+  $('#vPts').textContent=ok?'±'+pt(s*mv):'—';
+  $('#vRange').textContent=ok?pt(s*(1-mv))+' – '+pt(s*(1+mv)):'—';
+}
+let vixTyped=false;                    // the user's own figures are never overwritten
+for(const id of ['#vVix','#vSpot']) $(id).addEventListener('input',()=>{ vixTyped=true; });
+$('#vixCard').addEventListener('input',vixRange);
+$('#vBasis').addEventListener('click',vixRange);
+let vixTimer=0;
+async function loadVix(){
+  clearTimeout(vixTimer);
+  let wait=10;
+  try{
+    const r=await fetch('/api/vix'), d=await r.json();
+    if(!r.ok) throw 0;
+    $('#qVix').textContent=d.vix.toFixed(2);
+    $('#vixAt').textContent=d.market_open?'live · '+clock():'market closed · last prices';
+    if(!vixTyped){ $('#vVix').value=d.vix.toFixed(2); $('#vSpot').value=d.nifty.toFixed(2); vixRange(); }
+    wait=d.market_open?5:60;
+  }catch{                              // an old figure would read as a live one
+    $('#qVix').textContent='—';
+    $('#vixAt').textContent='connect Dhan for live figures, or type them in';
+  }
+  clearTimeout(vixTimer); vixTimer=setTimeout(loadVix,wait*1000);
+}
+loadVix();
+
 function momentum(mo){
   $('#mom').innerHTML=`<div class="card">
     <header><h2>Largest move — not where it settles</h2></header>
@@ -685,7 +808,7 @@ function momentum(mo){
       <td class="num down">−${pt(e[3])}</td></tr>`}).join('')}
     </tbody></table></div>
     <p class="note" style="padding:12px 16px;margin:0">
-      ${Math.round(mo.minutes_left)} minutes of ${mo.next_session?'the next session — today has closed':'the session left'}
+      ${Math.round(mo.minutes_left)} minutes of ${mo.next_session?'the next session — the market is closed now':'the session left'}
       · mean high−low <b>${pt(mo.session_range_pts)} pts</b>
       · sigma ${(mo.sigma_session*100).toFixed(2)}% today, ${(mo.sigma_expiry*100).toFixed(2)}% to expiry.
       Read “80% of days” as: on 80 days in 100 the move from here stays inside that row.
@@ -708,6 +831,10 @@ function diagnostics(m){
     </div></details></div>`;
 }
 
+function choose(i){
+  if(LIVE) LIVE.chosen=tradeKey(DATA.rows[i]);
+  $('#gone')?.remove(); select(i);
+}
 function select(i){
   $$('#result tbody tr.pick').forEach(t=>t.setAttribute('aria-selected',String(+t.dataset.i===i)));
   const r=DATA.rows[i];

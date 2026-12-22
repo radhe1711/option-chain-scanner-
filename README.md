@@ -16,6 +16,9 @@ Every suggestion is defined-risk. No naked legs are ever produced.
 4. For the live chain, press **Dhan** in the top bar and enter your client id and
    today's access token. **Your credentials are never written to your computer.** What
    you type lives in the program's memory and is gone when you close it.
+5. After a scan the prices stay live: the same scan is repeated every 5 seconds while
+   the market is open, and once a minute while it is closed. **Pause** is under Run scan.
+   News, FII/DII figures and daily history are fetched once an hour.
 
 To update, run the newer Setup. It replaces the old version; the version you have is
 shown beside the name at the top. To remove it, use Windows Settings > Apps.
@@ -275,6 +278,14 @@ implied-to-realised haircut. That is the **same** `vrp` the density uses, so
 there is one volatility premium in this program rather than two that can drift
 apart.
 
+**India VIX and its range.** The page still shows India VIX at the top, from Dhan
+and every 5 seconds, and a calculator for the range it implies for NIFTY:
+`move = level x VIX/100 x sqrt(days/252)`, or `/365` for calendar days. The
+textbook chance of ending inside is 68%. From December 2021 to December 2026 NIFTY
+did so on 77% of days, 75% of the time over 5 trading days and 76% over 21, because
+VIX usually promises more movement than comes. The range
+is for reference: no trade is ranked by it.
+
 **What it does not do.** It predicts size, never direction, and it assumes no
 trend and constant volatility. On policy days, results days and gap opens, real
 momentum goes past these bands. Range percentiles are not reported, only the
@@ -408,8 +419,20 @@ Setup, once:
 
 **Easiest route: paste the daily token.** Press **Dhan** in the top bar, enter
 your client id and today's access token from web.dhan.co, press **Use these**.
-Dhan requires both on every request. The PIN and TOTP secret are optional: they
-let the app fetch a token itself instead of you pasting one.
+Dhan requires both on every request.
+
+**A new token every 24 hours, by itself.** While the program is open it replaces the
+token when under 30 minutes remain:
+
+- With only a pasted token it asks Dhan to renew it. Dhan allows that only while the
+  old token is alive, so the computer has to be awake at that moment, and the old
+  token stops working in any other program that uses it.
+- With your PIN and TOTP secret it logs in afresh, which also works after the old
+  token has died, for example when the computer slept through the night.
+
+Closing the program forgets everything, so either way you enter them once per start.
+A login Dhan refuses is tried twice at most, then not again until you re-enter the
+details: repeated wrong PINs lock the account.
 
 **Credentials are never written to your computer.** They live in the running
 process and nowhere else; closing the program forgets them. A pasted token used
@@ -451,10 +474,10 @@ export DHAN_TOTP_SECRET=JBSWY3DP...     # the base32 secret from step 2
 
 `optionscan/auth.py` generates the TOTP code locally with `pyotp`, calls
 `POST auth.dhan.co/app/generateAccessToken`, and holds the token **in memory**
-for the life of the process. It refreshes when under 30 minutes remain.
+for the life of the process.
 
-`DHAN_ACCESS_TOKEN` takes priority over the TOTP path, which is exactly what
-the paste box sets.
+`DHAN_ACCESS_TOKEN`, which the paste box sets, is used first, until it is about to
+run out.
 
 **You do not need an API Key or a Redirect URL for this.** The API key is for
 Dhan's browser OAuth flow, which this software does not use. If you generate one
@@ -507,15 +530,18 @@ rather than crashing anything, and both of which have regression tests:
 
 - Hold-to-expiry only. No early exit, no gamma-scalping, no adjustment logic.
 - Margin is estimated as the bought legs' premium, plus 2% of contract value for
-  every short lot (3.5% on stocks), plus the worst payoff. Against Dhan's own
-  calculator on NIFTY, BANKNIFTY and RELIANCE, spreads, condors and butterflies came
-  within about 2%. Backspreads read 16-31% too high. Two extras are left out: the
+  every short lot (3.5% on stocks), plus SPAN: the worst of NSE's 16 one-day price
+  and volatility scenarios. On 88 hedged trades Dhan priced on 22 Dec 2026 the typical
+  miss was 0.4% on spreads, condors and butterflies and 2.6% on backspreads, which can
+  still be 10-20% out on a volatile or low-priced stock. Two extras are left out: the
   expiry-day margin on indices, and the delivery margin on stock options that are in
   the money near expiry (15% on the one case seen). Check the number in Dhan before sizing.
 - Prices are only as good as the chain. A trade that would make money for free under
   the chain's own odds contains a price that is stale, and is dropped and counted. The
-  page also says when the market is closed or when prices disagree with each other. It
-  knows weekends but not exchange holidays.
+  page also says when the market is closed or when prices disagree with each other.
+- NSE's holidays are listed in `optionscan/momentum.py` to the end of 2027. NSE
+  publishes the next year every December. Special sessions such as Muhurat trading
+  count as closed.
 - `market.lot_size` is a config value. Verify it against the Dhan instrument
   master before going live; it has changed before.
 - One expiry per run.

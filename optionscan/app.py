@@ -21,7 +21,7 @@ import numpy as np
 import yaml
 from flask import Flask, jsonify, request
 
-from . import __version__, auth, cli, dhan, instruments, outlook, settings, synthetic
+from . import __version__, auth, cli, dhan, instruments, momentum, outlook, settings, synthetic
 
 app = Flask(__name__)
 UI = pathlib.Path(__file__).with_name("ui.html")
@@ -216,6 +216,16 @@ def expiries():
         return jsonify({"error": str(e)}), 400
 
 
+@app.get("/api/vix")
+def india_vix():
+    """India VIX and NIFTY for the header and the range calculator, from Dhan."""
+    try:
+        nifty, vix = dhan.last_prices("IDX_I", 13, 21)         # Dhan's ids for the two
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify({"vix": vix, "nifty": nifty, "market_open": momentum.market_open()})
+
+
 DIRECTIONS = ("bullish", "bearish", "neutral")
 ACTIONS = ("buy", "sell")
 
@@ -341,6 +351,7 @@ def scan():
             "iv_vs_broker": diag["iv_vs_broker_max_abs"],
             "mass_outside": diag["mass_outside_quoted_strikes"],
             "sort": diag["sort"], "market_open": diag["market_open"],
+            "holiday": diag["holiday"],
             "impossible": diag["impossible"], "neg_mass": diag["negative_mass_clipped"],
             "momentum": diag["momentum"], "outlook": diag["outlook"],
             "auto_range_prob": diag.get("auto_range_prob"),

@@ -19,7 +19,7 @@ _recent = {}                    # request -> (when, answer)
 
 
 def _post(path, token, client_id, payload, timeout=15):
-    key = path, token, client_id, *payload.values()
+    key = path, token, client_id, repr(payload)
     when, answer = _recent.get(key, (0.0, None))
     if time.time() - when < _MIN_GAP:
         return answer
@@ -46,7 +46,7 @@ def _post(path, token, client_id, payload, timeout=15):
         if "subscribed" in why.lower():
             raise RuntimeError("Your Dhan account has no active Data API subscription, "
                                f"which the option chain needs. Dhan said: {why}")
-        auth.invalidate()
+        auth.invalidate(token)
         raise RuntimeError(
             f"Dhan rejected the login (HTTP {r.status_code}). Access tokens last 24 "
             "hours, so the usual cause is an old one: open Credentials and paste "
@@ -82,3 +82,10 @@ def option_chain(scrip, segment, expiry):
     d = _post("/optionchain", token, cid,
               {"UnderlyingScrip": int(scrip), "UnderlyingSeg": segment, "Expiry": expiry})
     return d["oc"], float(d["last_price"])
+
+
+def last_prices(segment, *scrips):
+    """The latest traded price of each instrument, in one request."""
+    token, cid = credentials()
+    d = _post("/marketfeed/ltp", token, cid, {segment: [int(s) for s in scrips]})
+    return [float(d[segment][str(s)]["last_price"]) for s in scrips]

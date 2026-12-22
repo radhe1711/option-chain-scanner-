@@ -8,7 +8,7 @@ import pytest
 import requests
 import yaml
 
-from optionscan import cli, density, momentum, outlook, synthetic
+from optionscan import cli, density, dhan, momentum, outlook, synthetic
 from optionscan import app as webapp
 
 CFG = yaml.safe_load(open("config.yaml"))
@@ -140,3 +140,16 @@ def test_positions_walk_back_over_a_holiday(monkeypatch):
 ])
 def test_headlines_are_read_the_right_way_round(title, score):
     assert outlook.headline_score(title) == score
+
+
+def test_india_vix_endpoint(monkeypatch):
+    sent = []
+    monkeypatch.setattr(dhan, "credentials", lambda: ("tok", "1"))
+    monkeypatch.setattr(dhan, "_post", lambda path, token, cid, payload: sent.append((path, payload)) or {
+        "IDX_I": {"13": {"last_price": 25465.2}, "21": {"last_price": 13.38}}})
+    c = webapp.app.test_client()
+    d = c.get("/api/vix").get_json()
+    assert (d["vix"], d["nifty"]) == (13.38, 25465.2)
+    assert sent == [("/marketfeed/ltp", {"IDX_I": [13, 21]})]
+    monkeypatch.setattr(dhan, "_post", lambda *a: {})       # an empty answer is not a price
+    assert c.get("/api/vix").status_code == 400
