@@ -166,9 +166,13 @@ def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=Non
     if sort == "target" and level is None:
         raise ValueError("ranking by target needs the level you expect at expiry")
     # Always the real-world distribution: risk_neutral is a diagnostic, not a forecast.
-    rw = dens if measure == "real_world" else density.build(
-        density.to_real_world(tv_rn, vrp), forward, df_factor, T,
-        cfg["model"]["grid_sigma"], cfg["model"]["grid_points"])
+    grid = forward, df_factor, T, cfg["model"]["grid_sigma"], cfg["model"]["grid_points"]
+    rw, fair = ((dens, density.build(tv_rn, *grid)) if measure == "real_world"
+                else (density.build(density.to_real_world(tv_rn, vrp), *grid), None))
+    margin_cfg = cfg["margin"]
+    if kind == "stock":
+        margin_cfg = {**margin_cfg, "exposure": margin_cfg.get("exposure_stock", 0.035)}
+    diag["market_open"], diag["impossible"] = momentum.market_open(), 0
     diag["outlook"] = outlook.estimate(rw, df, spot, T, momentum.horizon_sigma(atm_vol, vrp, T),
                                        cfg, level, context, kind)
     rows = []
@@ -181,8 +185,8 @@ def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=Non
     for blk in structures.blocks(cfg, df, forward, atm_vol, T, direction, action,
                                  diag["modelled"],
                                  strike_window=target or (level and (level, level))):
-        m = payoff.screen(blk, dens, lot, cfg["costs"], cfg["margin"], target=target,
-                          level=level)
+        m = payoff.screen(blk, dens, lot, cfg["costs"], margin_cfg, target=target,
+                          level=level, fair=fair)
         keep = (m["margin"] >= scan["min_margin"]) & (m["pop"] >= scan["min_pop"])
         keep &= ~((m["net_cashflow"] > 0)
                   & (m["credit_to_width"] < scan["min_credit_to_width"]))
@@ -213,6 +217,9 @@ def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=Non
                 keep &= m["covers_range"]
         if level is not None:
             keep &= m["pnl_at_level"] > 0
+        if fair is not None:
+            diag["impossible"] += int((keep & m["free_money"]).sum())
+            keep &= ~m["free_money"]
         specs, strike, fill = blk["legs"], blk["strike"], blk["fill"]
         for i in np.flatnonzero(keep):
             row = {k: float(m[k][i]) for k in keys}
@@ -228,7 +235,7 @@ def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=Non
     # The curve, CVaR, break-evens, cost split and greeks are reported, never
     # filtered on, so they are built only for the rows that will be shown.
     for m in rows[: int(scan.get("top_n", 10))]:
-        m.update(payoff.evaluate(m["legs"], dens, lot, cfg["costs"], cfg["margin"],
+        m.update(payoff.evaluate(m["legs"], dens, lot, cfg["costs"], margin_cfg,
                                  target=target, tails=True))
         m["greeks"] = payoff.net_greeks(m["legs"], forward, tv, T, df_factor, lot)
     diag["sort"] = sort
@@ -326,6 +333,12 @@ def main(argv=None):
           f"broker-vs-own IV max {diag['iv_vs_broker_max_abs']*100:.2f} vol pts   "
           f"clipped neg mass {diag['negative_mass_clipped']:.2e}   "
           f"mass beyond quoted strikes {diag['mass_outside_quoted_strikes']:.2%}")
+
+    if not (a.synthetic or diag["market_open"]):
+        print("\nTHE MARKET IS CLOSED. These are leftover prices; scan again after 9:15 to trade.")
+    if diag["impossible"]:
+        print(f"{diag['impossible']:,} trades left out: a price in them cannot be right, "
+              "they would make money for free.")
 
     mo = diag["momentum"]
     when = "next session" if mo["next_session"] else "rest of today"

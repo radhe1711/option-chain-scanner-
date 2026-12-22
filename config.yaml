@@ -87,9 +87,11 @@ costs:
   gst: 0.18                       # on brokerage + exchange + SEBI only
   brokerage_per_order: 20.0
 
+# Margin = premium of the bought legs + this share of the contract value for every
+# short lot + the worst payoff at expiry. A hedge does not reduce the middle part.
 margin:
-  mode: max_loss            # NSE gives hedge benefit, so max loss is close for spreads
-  multiplier: 1.0
+  exposure: 0.02            # index options
+  exposure_stock: 0.035     # single stocks
 
 scan:
   band_sigma: 2.0           # anchor strikes searched, in ATM sigmas from the forward

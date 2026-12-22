@@ -59,6 +59,15 @@ def minutes_left(now=None, session_minutes=SESSION_MINUTES):
     return float(np.clip((close - now).total_seconds() / 60.0, 0.0, session_minutes))
 
 
+def market_open(now=None):
+    """Whether NSE is trading now, by the local clock, taken to be IST.
+
+    shortcut: knows weekends, not exchange holidays; add NSE's list if it matters.
+    """
+    now = now or dt.datetime.now()
+    return now.weekday() < 5 and dt.time(9, 15) <= now.time() <= dt.time(15, 30)
+
+
 def session_sigma(atm_vol, vrp, gap_share, mins_left, session_minutes=SESSION_MINUTES,
                   trading_days=252):
     """Log-return sigma for the part of the session still to come.

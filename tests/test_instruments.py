@@ -202,10 +202,10 @@ def test_lot_size_scales_every_rupee_figure():
         out[lot] = rows[0]
     a, b = out[65], out[130]
     assert a["name"] == b["name"] and a["legs"] == b["legs"]      # same trade
+    assert b["margin"] == pytest.approx(2 * a["margin"])
     # Not exactly 2x: brokerage is per order, so a bigger lot carries
     # proportionally less of it and the loss is slightly better than double.
-    assert b["margin"] == pytest.approx(2 * a["margin"], rel=0.01)
-    assert b["margin"] < 2 * a["margin"]
+    assert 2 * a["max_loss"] < b["max_loss"] == pytest.approx(2 * a["max_loss"], rel=0.01)
     assert b["ev"] == pytest.approx(2 * a["ev"], rel=0.05)
     assert b["pop"] == pytest.approx(a["pop"], abs=1e-9)         # a probability does not scale
 

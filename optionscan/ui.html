@@ -256,6 +256,8 @@ dialog footer{display:flex;gap:9px;padding:14px 18px;border-top:1px solid var(--
     <div class="seg" id="fills" role="radiogroup" aria-label="Fill model">
       <button role="radio" aria-checked="true" data-v="touch">Touch</button>
       <button role="radio" aria-checked="false" data-v="mid">Mid</button></div>
+    <p class="note"><b>Touch</b> is what you would get by trading now. <b>Mid</b> is halfway
+      between buyer and seller, and often cannot be had.</p>
     <label for="top">Show top</label>
     <input id="top" type="number" min="1" max="50" value="10">
   </details>
@@ -517,6 +519,18 @@ function render(d){
   /* Advisories. The POP warning is advice, not a failure, so it does not wear
      the error colour -- a red box that is always there stops being read. */
   let adv='';
+  const live=m.expiry!=='synthetic', rough=m.parity_resid>m.strike_step || m.neg_mass>0.01;
+  if(live && !m.market_open) adv+=`<div class="callout crit"><span class="ic">!</span><div>
+    <b>The market is closed.</b> These are leftover prices from the last session, and many of
+    them could not be traded now. Use this for practice only and scan again after 9:15.</div></div>`;
+  else if(rough) adv+=`<div class="callout crit"><span class="ic">!</span><div>
+    <b>Prices in this chain do not agree with each other.</b> Some are old or thinly traded, so
+    the odds and profits below are unreliable. Try a nearer expiry, or scan again in a few
+    minutes.</div></div>`;
+  if(m.impossible) adv+=`<div class="callout warn"><span class="ic">▲</span><div>
+    <b>${m.impossible.toLocaleString('en-IN')} trade${m.impossible>1?'s':''} left out.</b> A price in
+    each of them cannot be right: it would make money for free, which real markets do not
+    offer.</div></div>`;
   if(m.measure==='risk_neutral') adv+=`<div class="callout crit"><span class="ic">!</span><div>
     <b>Diagnostic mode.</b> Under the risk-neutral measure every fairly priced structure
     has an expected value of exactly zero, by construction. This ranking is noise.
@@ -590,7 +604,10 @@ function render(d){
            @ ${l.fill.toFixed(2)}`).join(' &nbsp;·&nbsp; ')}
           &nbsp;│&nbsp; break-even ${r.breakevens.map(x=>pt(x)).join(' and ')||'none'}
           &nbsp;│&nbsp; STT ${inr(r.stt)}</td></tr>`).join('')}
-      </tbody></table></div></div>`;
+      </tbody></table></div>
+      <p class="note" style="padding:12px 16px;margin:0">Margin is estimated the way NSE sets it:
+        premium of the bought legs, exposure on each short lot, and the worst payoff. Check it in
+        Dhan before you place the trade.</p></div>`;
 
   $$('#result tbody tr.pick').forEach(tr=>{
     tr.onclick=()=>select(+tr.dataset.i);
@@ -665,7 +682,7 @@ function momentum(mo){
 
 function diagnostics(m){
   // Calls and puts that disagree by more than a strike are stale or thin quotes.
-  const risky = m.mass_outside>0.02 || Math.abs(m.martingale_err)>2 || m.parity_resid>m.strike_step;
+  const risky = m.mass_outside>0.02 || Math.abs(m.martingale_err)>2 || m.parity_resid>m.strike_step || m.neg_mass>0.01;
   $('#diag').innerHTML=`<div class="card"><details${risky?' open':''}>
     <summary style="padding:13px 16px;cursor:pointer;font-size:12px;color:var(--dim)">
       Calibration ${risky?'<span class="down">— check this one</span>':'— all nominal'}</summary>

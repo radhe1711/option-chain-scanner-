@@ -206,11 +206,11 @@ The cost of the choice, measured on the synthetic chain for the band
 
 | Ranked by | POP | EV | EV/margin | Worst P&L inside the band | Breakevens |
 |---|---|---|---|---|---|
-| `pop` | 89.9% | ₹19 | 0.06% | ₹272 | 23,896 - 27,616 |
-| `ev` | 60.5% | ₹1,645 | 7.26% | ₹15,754 | 24,240 - 25,660 |
+| `pop` | 93.3% | ₹147 | 0.09% | ₹819 | below 23,637 only |
+| `ev` | 66.7% | ₹2,876 | 2.19% | ₹18,824 | 24,010 - 25,690 |
 
 The EV-ranked condor wraps its profit zone tightly around the requested band
-and earns 58 times as much inside it. The POP-ranked one buys its extra 29
+and earns 23 times as much inside it. The POP-ranked one buys its extra 27
 points of probability by giving that reward away. Both are defined-risk and
 both pass every filter. Switch to `ev` once you have seen this happen on your
 own chain.
@@ -490,7 +490,7 @@ The suite asserts, among others:
   short strangles are rejected.
 - **Expected value is zero for ~50,000 structures under the risk-neutral
   measure**, and turns positive only when the variance risk premium is applied.
-  Measured worst case 0.37% of margin against a ~6.7% edge.
+  Measured worst case 0.37% of margin against a ~2.2% edge.
 
 Two bugs the suite caught, both of which would have corrupted the ranking
 rather than crashing anything, and both of which have regression tests:
@@ -508,9 +508,14 @@ rather than crashing anything, and both of which have regression tests:
 ## 7. Known limits
 
 - Hold-to-expiry only. No early exit, no gamma-scalping, no adjustment logic.
-- Margin is approximated by the worst case within a 1-in-10,000 range. NSE gives
-  hedge benefit on defined-risk spreads so this is close, but check the real
-  number in Dhan's margin calculator before sizing.
+- Margin is estimated as the bought legs' premium, plus 2% of contract value for
+  every short lot (3.5% on stocks), plus the worst payoff. That came within 0.1% of
+  Dhan's figure on the one trade it was checked against. Expiry-day extras are not
+  included, so check the number in Dhan before sizing.
+- Prices are only as good as the chain. A trade that would make money for free under
+  the chain's own odds contains a price that is stale, and is dropped and counted. The
+  page also says when the market is closed or when prices disagree with each other. It
+  knows weekends but not exchange holidays.
 - `market.lot_size` is a config value. Verify it against the Dhan instrument
   master before going live; it has changed before.
 - One expiry per run. The chain endpoint allows one request per 3 seconds and

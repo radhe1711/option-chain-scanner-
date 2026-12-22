@@ -257,7 +257,7 @@ def test_zero_ev_under_risk_neutral(calibrated):
                 checked += 1
     assert checked > 500
     # Measured worst case is 0.37% of margin against a real-world edge of about
-    # 6.7%, so noise is under a twentieth of signal. The threshold is set just
+    # 2.2%, so noise is about a sixth of signal. The threshold is set just
     # above the measurement so that any regression in the calibration trips it.
     assert worst < 0.01, f"risk-neutral EV reached {worst:.3%} of margin on {checked} structures"
 
@@ -270,7 +270,7 @@ def test_edge_comes_from_vrp_not_from_the_engine(calibrated):
     rn, *_ = cli.run(cfg, "neutral", "sell", oc, spot, T_["T"], "risk_neutral", 0.0)
     rw, *_ = cli.run(cfg, "neutral", "sell", oc, spot, T_["T"], "real_world", 0.12)
     assert max(r["ev_per_margin"] for r in rn) < 0.01
-    assert max(r["ev_per_margin"] for r in rw) > 0.03
+    assert max(r["ev_per_margin"] for r in rw) > 0.015
 
 
 # --- web app -------------------------------------------------------------
@@ -445,3 +445,49 @@ def test_the_app_window_shows_a_live_page(monkeypatch, renderer, uses_browser):
     assert (seen.get("browser") == seen["url"]) is uses_browser
     with pytest.raises(requests.ConnectionError):          # closing it stops the server's loop
         requests.get(seen["url"], timeout=1)
+
+
+# --- prices that cannot be right ------------------------------------------
+# Reported: with the market closed, a put butterfly was offered at 100% POP on
+# Rs 2,469 of margin. Dhan wanted Rs 2,29,400 for it.
+
+def test_margin_matches_the_brokers_figure_for_the_reported_trade():
+    got = payoff.margin_required(np.array([[26700.0, 26850.0, 26950.0]]),
+                                 np.array([[1100.08, 1287.22, 1353.05]]),
+                                 np.array([1.0, -2.0, 1.0]), ["PE"] * 3, 65, 25562.55, 0.02)
+    assert got[0] == pytest.approx(229400.34, rel=0.01)
+    # An option that is only bought blocks its premium and nothing else.
+    got = payoff.margin_required(np.array([[25000.0]]), np.array([[100.0]]), np.array([1.0]),
+                                 ["CE"], 65, 25000.0, 0.02)
+    assert got[0] == 6500.0
+
+
+def test_a_stale_quote_cannot_produce_a_trade_that_never_loses():
+    t = dict(T_, forward=25600.0, T=7.3 / 365)
+    cfg = yaml.safe_load(open("config.yaml"))
+    cfg["fills"]["model"] = "mid"
+
+    def scan(oc, spot):
+        rows, _, _, diag, _ = cli.run(cfg, None, None, oc, spot, t["T"], "real_world", 0.12,
+                                      target=(25000, 29000))
+        return rows, diag["impossible"]
+
+    oc, spot = synthetic.build(t, n_sigma=9)
+    clean, none = scan(oc, spot)
+    assert clean and none == 0, "a healthy chain lost trades to the filter"
+    for side in ("top_bid_price", "top_ask_price"):          # one leftover price, 31 points high
+        oc["26850.000000"]["pe"][side] += 31.36
+    rows, dropped = scan(oc, spot)
+    assert dropped > 0
+    assert all(r["max_loss"] < 0 for r in rows)
+    assert all(26850.0 not in [l["strike"] for l in r["legs"] if l["qty"] < 0] for r in rows)
+
+
+@pytest.mark.parametrize("when,is_open", [
+    ("2026-12-22 08:14", False), ("2026-12-22 09:15", True), ("2026-12-22 15:30", True),
+    ("2026-12-22 15:31", False), ("2026-12-26 11:00", False),
+])
+def test_market_hours(when, is_open):
+    import datetime as dt
+    from optionscan import momentum
+    assert momentum.market_open(dt.datetime.fromisoformat(when)) is is_open
