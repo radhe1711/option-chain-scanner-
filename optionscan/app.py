@@ -19,7 +19,7 @@ import numpy as np
 import yaml
 from flask import Flask, jsonify, request
 
-from . import auth, cli, dhan, instruments, settings, synthetic
+from . import auth, cli, dhan, instruments, outlook, settings, synthetic
 
 app = Flask(__name__)
 UI = pathlib.Path(__file__).with_name("ui.html")
@@ -242,12 +242,15 @@ def scan():
     # from the body is cast here, at the boundary, for the same reason.
     try:
         vrp = cfg["model"]["vrp"] if body.get("vrp") is None else float(body["vrp"])
+        level = None if body.get("target") in (None, "") else float(body["target"])
         for key in ("min_pop", "min_credit_to_width", "top_n", "min_margin"):
             if body.get(key) is not None:
                 cfg["scan"][key] = float(body[key])
     except (TypeError, ValueError):
-        return jsonify({"error": "vrp, min_pop, min_credit_to_width, top_n and "
+        return jsonify({"error": "target, vrp, min_pop, min_credit_to_width, top_n and "
                                  "min_margin must be numbers"}), 400
+    if level is not None and not 0 < level < float("inf"):
+        return jsonify({"error": "target must be a price level above zero"}), 400
     if not 0.0 <= vrp < 1.0:
         return jsonify({"error": "vrp must be between 0 and 1"}), 400
     if body.get("fills"):
@@ -264,14 +267,19 @@ def scan():
         with _lock:
             if body.get("synthetic"):
                 oc, spot = synthetic.build()
-                T, expiry = synthetic.TRUTH["T"], "synthetic"
+                T, expiry, context = synthetic.TRUTH["T"], "synthetic", None
             else:
+                # News and flows load while Dhan's own rate limit is being waited out.
+                pending = outlook.POOL.submit(outlook.context, inst)
                 oc, spot, expiry = cli.fetch_chain(cfg, inst, body.get("expiry"))
-                T = cli.year_fraction(expiry)
+                T, context = cli.year_fraction(expiry), pending.result()
             rows, forward, atm_vol, diag, dens = cli.run(
                 cfg, body.get("direction"), body.get("action"), oc, spot, T,
                 body.get("measure", cfg["model"]["measure"]), vrp,
-                target=target, sort=body.get("sort"))
+                target=target, sort=body.get("sort"), level=None if target else level,
+                context=context, kind=inst["kind"])
+    except ValueError as e:                  # a request the scan refused, in plain words
+        return jsonify({"error": str(e)}), 400
     except Exception as e:
         return jsonify({"error": f"{type(e).__name__}: {e}"}), 400
 
@@ -292,7 +300,7 @@ def scan():
             "legs": [{"qty": l["qty"], "strike": l["strike"], "right": l["right"], "fill": l["fill"]}
                      for l in sorted(r["legs"], key=lambda x: x["strike"])],
             "pop": r["pop"], "ev": r["ev"], "ev_per_margin": r["ev_per_margin"],
-            "p_in_range": r.get("p_in_range"), "min_pnl_in_range": r.get("min_pnl_in_range"),
+            "pnl_at_level": r.get("pnl_at_level"), "p_in_range": r.get("p_in_range"), "min_pnl_in_range": r.get("min_pnl_in_range"),
             "max_profit": r["max_profit"], "max_loss": r["max_loss"], "cvar5": r["cvar5"],
             "margin": r["margin"], "net_cashflow": r["net_cashflow"],
             "credit_to_width": r["credit_to_width"], "entry_costs": r["entry_costs"],
@@ -313,7 +321,7 @@ def scan():
             "iv_vs_broker": diag["iv_vs_broker_max_abs"],
             "mass_outside": diag["mass_outside_quoted_strikes"],
             "sort": diag["sort"],
-            "momentum": diag["momentum"],
+            "momentum": diag["momentum"], "outlook": diag["outlook"],
             "auto_range_prob": diag.get("auto_range_prob"),
             "range": list(target) if target else None,
             "p_range": (dens.prob((dens.s >= target[0]) & (dens.s <= target[1]))

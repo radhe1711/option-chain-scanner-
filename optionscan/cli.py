@@ -6,7 +6,8 @@ import sys
 import numpy as np
 import yaml
 
-from . import chain, density, dhan, instruments, momentum, payoff, settings, structures, synthetic
+from . import (chain, density, dhan, instruments, momentum, outlook, payoff, settings,
+               structures, synthetic)
 
 
 def year_fraction(expiry, now=None):
@@ -68,6 +69,8 @@ SORTS = {
     # key hands the top spot to rounding error instead of to the better edge.
     "pop": lambda r: (round(r["pop"], 9), r["ev_per_margin"]),
     "ev": lambda r: (r["ev_per_margin"],),
+    # What the position makes per rupee blocked if the user's level is right.
+    "target": lambda r: (r["pnl_at_level"] / r["margin"],),
 }
 
 
@@ -86,7 +89,8 @@ def parse_range(text, spot=None):
     raise ValueError(f"could not read a range from {text!r}; use LOW-HIGH, e.g. 24800-25400")
 
 
-def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=None):
+def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=None,
+        level=None, context=None, kind="index"):
     """Rank structures. `target` is an (lo, hi) index band instead of a direction.
 
     In range mode no template is filtered by direction or buy/sell: a band is
@@ -94,7 +98,16 @@ def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=Non
     what selects. Structures that do not stay profitable across the whole band
     are dropped when `scan.require_range_cover` is set, because a structure that
     loses inside the user's own view is not an answer to it, whatever its POP.
+
+    `level` is where the user expects the index at expiry. Only structures that
+    make money there are kept. `context` is outlook.context(): news, flows and
+    price history, or None to judge from the chain alone.
     """
+    if level is not None and ((direction == "bullish" and level <= spot)
+                              or (direction == "bearish" and level >= spot)):
+        raise ValueError(f"your view is {direction} but {level:,.0f} is "
+                         f"{'below' if level < spot else 'above' if level > spot else 'at'} "
+                         f"the current {spot:,.0f}; change the level or the direction")
     df, forward, df_factor, tv_rn, diag = calibrate(cfg, oc, spot, T)
     atm_vol = diag["atm_vol"]
     # The grid the chain is actually quoted on beats any stored value for it.
@@ -150,14 +163,26 @@ def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=Non
     sort = sort or scan.get("sort", "pop")
     if sort not in SORTS:
         raise ValueError(f"sort must be one of {', '.join(SORTS)}")
+    if sort == "target" and level is None:
+        raise ValueError("ranking by target needs the level you expect at expiry")
+    # Always the real-world distribution: risk_neutral is a diagnostic, not a forecast.
+    rw = dens if measure == "real_world" else density.build(
+        density.to_real_world(tv_rn, vrp), forward, df_factor, T,
+        cfg["model"]["grid_sigma"], cfg["model"]["grid_points"])
+    diag["outlook"] = outlook.estimate(rw, df, spot, T, momentum.horizon_sigma(atm_vol, vrp, T),
+                                       cfg, level, context, kind)
     rows = []
     keys = ("pop", "ev", "ev_per_margin", "max_profit", "max_loss", "margin",
             "net_cashflow", "credit_to_width", "entry_costs")
     if target is not None:
         keys += ("min_pnl_in_range",)
+    if level is not None:
+        keys += ("pnl_at_level",)
     for blk in structures.blocks(cfg, df, forward, atm_vol, T, direction, action,
-                                 diag["modelled"], strike_window=target):
-        m = payoff.screen(blk, dens, lot, cfg["costs"], cfg["margin"], target=target)
+                                 diag["modelled"],
+                                 strike_window=target or (level and (level, level))):
+        m = payoff.screen(blk, dens, lot, cfg["costs"], cfg["margin"], target=target,
+                          level=level)
         keep = (m["margin"] >= scan["min_margin"]) & (m["pop"] >= scan["min_pop"])
         keep &= ~((m["net_cashflow"] > 0)
                   & (m["credit_to_width"] < scan["min_credit_to_width"]))
@@ -186,6 +211,8 @@ def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=Non
                 keep &= m["net_cashflow"] > 0
             if scan.get("require_range_cover", True):
                 keep &= m["covers_range"]
+        if level is not None:
+            keep &= m["pnl_at_level"] > 0
         specs, strike, fill = blk["legs"], blk["strike"], blk["fill"]
         for i in np.flatnonzero(keep):
             row = {k: float(m[k][i]) for k in keys}
@@ -224,8 +251,12 @@ def main(argv=None):
                         "'auto' to take the band from the fitted chain itself. "
                         "Every template is searched and only structures profitable "
                         "across the whole band are kept.")
-    p.add_argument("--sort", choices=["pop", "ev"],
-                   help="rank by probability of profit (default) or by EV per rupee of margin")
+    p.add_argument("--target", type=float, metavar="LEVEL",
+                   help="with --direction: where you expect the index at expiry. Prints the "
+                        "chance of it and ranks by what each structure makes there.")
+    p.add_argument("--sort", choices=list(SORTS),
+                   help="rank by probability of profit (default), by EV per rupee of margin, "
+                        "or by payoff at --target (the default when one is given)")
     p.add_argument("--instrument", "-i", metavar="NAME",
                    help="NIFTY, BANKNIFTY, SENSEX, RELIANCE, ... Indices in "
                         "config.yaml need no download; any of the 218 F&O stocks "
@@ -240,8 +271,8 @@ def main(argv=None):
     p.add_argument("--plot", metavar="PNG", help="write the payoff chart of the top pick")
     a = p.parse_args(argv)
     if a.rng:
-        if a.direction or a.action:
-            p.error("--range replaces --direction/--action; give one or the other")
+        if a.direction or a.action or a.target:
+            p.error("--range replaces --direction/--action/--target; give one or the other")
         target = "auto" if a.rng.strip().lower() == "auto" else parse_range(a.rng)
     else:
         if not (a.direction and a.action):
@@ -261,15 +292,21 @@ def main(argv=None):
     # instrument, never from a constant that was right for a different one.
     cfg["market"]["lot_size"] = inst["lot_size"]
     cfg["market"]["strike_step"] = inst["strike_step"]
+    sort = a.sort or ("target" if a.target else None)
+    if sort == "target":
+        cfg["scan"]["min_pop"] = cfg["scan"].get("min_pop_at_target", cfg["scan"]["min_pop"])
     if a.synthetic:
         oc, spot = synthetic.build()
-        T, expiry = synthetic.TRUTH["T"], "synthetic"
+        T, expiry, context = synthetic.TRUTH["T"], "synthetic", None
     else:
+        pending = outlook.POOL.submit(outlook.context, inst)
         oc, spot, expiry = fetch_chain(cfg, inst, a.expiry)
-        T = year_fraction(expiry)
+        T, context = year_fraction(expiry), pending.result()
 
     rows, forward, atm_vol, diag, dens = run(cfg, a.direction, a.action, oc, spot, T, measure,
-                                             vrp, target=target, sort=a.sort)
+                                             vrp, target=target, level=a.target, context=context,
+                                             sort=sort,
+                                             kind=inst["kind"])
 
     print(f"\n{inst['name']} ({inst['kind']}, lot {inst['lot_size']}, "
           f"strike step {diag['strike_step']:g})  expiry {expiry}   spot {spot:.2f}   "
@@ -301,6 +338,17 @@ def main(argv=None):
               f" {u2:>+9,.0f} {ul2:>9,.0f} {-d2:>+9,.0f}")
     print(f"mean high-low for the {when}: {mo['session_range_pts']:,.0f} pts")
 
+    ol = diag["outlook"]
+    print(f"\nscanner's own target for expiry: {ol['target']:,.0f}   "
+          f"(8 times in 10 between {ol['low']:,.0f} and {ol['high']:,.0f})")
+    if a.target:
+        print(f"chance of finishing at or beyond {a.target:,.0f}: {ol['finish']:.0%}   "
+              f"of touching it before expiry: {ol['touch']:.0%}")
+    for w in ol["why"]:
+        effect = "n/a" if w["points"] is None else f"{w['points']:+,.0f} pts"
+        print(f"  {effect:>10}  {w['label']}: {w['reading']}")
+    print("An estimate, not advice. It is wrong often; size the trade for the max loss.")
+
     if measure == "risk_neutral":
         print("\nNOTE: under the risk-neutral measure every fairly priced structure has EV ~ 0.\n"
               "      This mode is a diagnostic. Do not trade the ranking it produces.")
@@ -323,6 +371,8 @@ def main(argv=None):
         print(f"   {fmt_legs(r['legs'])}")
         print(f"   breakevens {', '.join(f'{b:,.0f}' for b in r['breakevens']) or 'none'}"
               f"   entry costs {r['entry_costs']:,.0f} (STT {r['cost_breakdown']['stt']:,.0f})")
+        if a.target:
+            print(f"   at {a.target:,.0f}: {r['pnl_at_level']:+,.0f}")
         if target:
             print(f"   inside the band: worst P&L {r['min_pnl_in_range']:,.0f}, "
                   f"band probability {r['p_in_range']:.1%}")

@@ -167,7 +167,7 @@ def _extreme_points(p, grid, lo, hi):
     return grid[np.concatenate([np.clip(p, lo, hi), np.clip(p - 1, lo, hi)], axis=1)]
 
 
-def screen(block, dens, lot, cost_cfg, margin_cfg, target=None):
+def screen(block, dens, lot, cost_cfg, margin_cfg, target=None, level=None):
     """Ranking metrics for one template's candidates, as arrays.
 
     Same numbers as `evaluate`, computed without ever building a payoff curve.
@@ -245,6 +245,8 @@ def screen(block, dens, lot, cost_cfg, margin_cfg, target=None):
             "ev_per_margin": np.where(margin > 0, ev / margin, np.nan),
             "credit_to_width": np.where(span > 0, credit / span, np.nan),
         }
+    if level is not None:
+        out["pnl_at_level"] = _pnl_at(np.full((n, 1), float(level)), K, coef, rights, carried)[:, 0]
     if target is not None:
         t_lo, t_hi = float(target[0]), float(target[1])
         blo = int(np.searchsorted(s, t_lo, "left"))
