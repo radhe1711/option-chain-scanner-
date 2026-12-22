@@ -123,7 +123,7 @@ optionscan -i RELIANCE --range auto
 Seven indices work with no download, from `config.yaml`: NIFTY, BANKNIFTY,
 FINNIFTY, MIDCPNIFTY, NIFTYNXT50, SENSEX, BANKEX. Any of the **218 NSE F&O
 stocks** resolves by symbol from Dhan's published instrument master, which is
-cached for a week in `~/.optionscan/instruments.json`. The range calculator
+cached for a week in `~/.optionscan/instruments-3.json`. The range calculator
 still defaults to NIFTY.
 
 **The lot size now comes from that master, and this matters.** The old config

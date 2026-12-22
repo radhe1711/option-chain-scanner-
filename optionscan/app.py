@@ -291,6 +291,7 @@ def scan():
                 # News and flows load while Dhan answers.
                 pending = outlook.POOL.submit(outlook.context, inst)
                 oc, spot, expiry = cli.fetch_chain(inst, body.get("expiry"))
+                inst["lot_size"] = cfg["market"]["lot_size"] = instruments.lot_size(inst, expiry)
                 T, context = cli.year_fraction(expiry), pending.result()
             rows, forward, atm_vol, diag, dens = cli.run(
                 cfg, body.get("direction"), body.get("action"), oc, spot, T,
@@ -334,7 +335,7 @@ def scan():
             "days": T * 365, "measure": dens.label,
             "vrp": vrp,
             "candidates": len(rows),
-            "parity_resid": diag["parity_max_resid"],
+            "parity_resid": diag["parity_resid"],
             "martingale_err": diag["martingale_error_pts"],
             "smile_strikes": diag["iv_strikes"], "dropped": diag["iv_strikes_dropped_noisy"],
             "iv_vs_broker": diag["iv_vs_broker_max_abs"],

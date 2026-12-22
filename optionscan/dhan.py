@@ -1,11 +1,10 @@
 """DhanHQ v2 option chain client.
 
 Dhan allows one request every 3 seconds for the SAME asset and expiry; different
-ones can go together. Repeating one sooner is refused, and too often gets the client
-id blocked, so a repeat waits its turn here.
+ones can go together. Asking again sooner is refused, and too often gets the client
+id blocked, so within those 3 seconds the last answer is used again.
 """
 import os
-import threading
 import time
 
 import requests
@@ -15,19 +14,27 @@ from .auth import access_token
 
 BASE = "https://api.dhan.co/v2"
 _MIN_GAP = 3.2
-_free_at = {}                   # request -> when Dhan will take it again
-_turn = threading.Lock()
+_recent = {}                    # request -> (when, answer)
 
 
 def _post(path, token, client_id, payload, timeout=15):
-    key = path, *payload.values()
-    with _turn:
-        start = max(time.time(), _free_at.get(key, 0.0))
-        _free_at[key] = start + _MIN_GAP
-    time.sleep(max(0.0, start - time.time()))
-    r = requests.post(f"{BASE}{path}", json=payload, timeout=timeout, headers={
-        "access-token": token, "client-id": client_id,
-        "Accept": "application/json", "Content-Type": "application/json"})
+    key = path, token, client_id, *payload.values()
+    when, answer = _recent.get(key, (0.0, None))
+    if time.time() - when < _MIN_GAP:
+        return answer
+    # In market hours Dhan now and then refuses a request that is well inside its
+    # limits, 4 in 48 when measured, so a refusal gets one more try after the wait.
+    for attempt in range(2):
+        try:
+            r = requests.post(f"{BASE}{path}", json=payload, timeout=timeout, headers={
+                "access-token": token, "client-id": client_id,
+                "Accept": "application/json", "Content-Type": "application/json"})
+        except requests.RequestException as e:
+            raise RuntimeError("Could not reach Dhan. Check the internet connection and try "
+                               f"again ({type(e).__name__})") from e
+        if r.status_code != 429 or attempt:
+            break
+        time.sleep(_MIN_GAP)
     if r.status_code == 429:
         raise RuntimeError("Dhan is refusing requests because they came too fast. Wait a few "
                            "seconds and scan again")
@@ -43,10 +50,13 @@ def _post(path, token, client_id, payload, timeout=15):
             f"Dhan rejected the login (HTTP {r.status_code}). Access tokens last 24 "
             "hours, so the usual cause is an old one: open Credentials and paste "
             f"today's token, and check the client id. Dhan said: {why}")
-    r.raise_for_status()
+    if r.status_code >= 400:
+        raise RuntimeError(f"Dhan could not answer (HTTP {r.status_code}). "
+                           f"Dhan said: {r.text.strip()[:300]}")
     body = r.json()
-    if body.get("status") == "failure":
+    if body.get("status") in ("failure", "failed"):
         raise RuntimeError(f"Dhan error: {body.get('remarks') or body}")
+    _recent[key] = time.time(), body["data"]
     return body["data"]
 
 

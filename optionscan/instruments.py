@@ -23,7 +23,7 @@ from . import settings
 
 MASTER_URL = "https://images.dhan.co/api-data/api-scrip-master.csv"
 # The number goes up when parse() changes, so a list made by an older version is not reused.
-CACHE = settings.USER_DIR / "instruments-2.json"
+CACHE = settings.USER_DIR / "instruments-3.json"
 MAX_AGE_DAYS = 7
 
 # Column positions in the master. Named here so a reader can check them against
@@ -46,10 +46,12 @@ def _modal_gap(strikes):
 
 
 def parse(text):
-    """Master CSV text -> {symbol: {kind, exchange, lot_size, strike_step}}.
+    """Master CSV text -> {symbol: {kind, exchange, lot_size, lots, strike_step}}.
 
     Only the nearest expiry of each underlying is used for the strike step, so
-    a far-dated series listed on a coarser grid cannot widen it.
+    a far-dated series listed on a coarser grid cannot widen it. `lots` holds the
+    lot size of every expiry: when the exchange revises it, the old expiries keep
+    the old one, and in December 2026 that was SENSEX and 35 stocks.
     """
     # Keyed by (exchange, symbol) throughout. The same name exists on both
     # exchanges with DIFFERENT security ids -- RELIANCE is 2885 on NSE and
@@ -64,9 +66,9 @@ def parse(text):
         # hold a hyphen itself: BAJAJ-AUTO.
         key = (r[C_EXCH], r[C_SYMBOL].rsplit("-", 3)[0] if kind else r[C_SYMBOL])
         if kind:
-            d = rows.setdefault(key, {"kind": kind, "lot_size": None, "_strikes": {}})
+            d = rows.setdefault(key, {"kind": kind, "lots": {}, "_strikes": {}})
             try:
-                d["lot_size"] = int(float(r[C_LOT]))
+                d["lots"][r[C_EXPIRY][:10]] = int(float(r[C_LOT]))
             except ValueError:
                 pass
             d["_strikes"].setdefault(r[C_EXPIRY], []).append(r[C_STRIKE])
@@ -80,10 +82,10 @@ def parse(text):
         nearest = min(by_expiry) if by_expiry else None
         step = _modal_gap(by_expiry.get(nearest, []))
         sec = ids.get((exch, sym))
-        if sec is None or d["lot_size"] is None or step is None:
+        if sec is None or not d["lots"] or step is None:
             continue           # not scannable without all three; skip silently
         built[(exch, sym)] = {"name": sym, "kind": d["kind"], "exchange": exch,
-                              "scrip": int(sec), "lot_size": d["lot_size"],
+                              "scrip": int(sec), "lot_size": d["lots"][min(d["lots"])], "lots": d["lots"],
                               "strike_step": step}
 
     # One entry per name, NSE preferred: that is where index and stock F&O
@@ -154,6 +156,18 @@ def resolve(name, cfg, table=None):
         if inst.get(key) in (None, ""):
             raise RuntimeError(f"instrument {name!r} has no {key}")
     return inst
+
+
+def lot_size(inst, expiry):
+    """Lot size for one expiry of an instrument from resolve().
+
+    Dhan's list decides, for the indices in config.yaml too. An expiry listed since
+    the last download takes the lot of the one before it.
+    """
+    lots = inst.get("lots") or load().get(inst["name"], {}).get("lots")
+    if not lots:
+        return inst["lot_size"]
+    return lots[max((e for e in lots if e <= expiry), default=min(lots))]
 
 
 def search(q, cfg, limit=20):

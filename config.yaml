@@ -2,9 +2,10 @@
 
 market:
   instrument: NIFTY         # default; override with --instrument or in the UI
-  # Fallbacks only. lot_size and strike_step are read from Dhan's instrument
-  # master, and strike_step is then re-derived from the live chain, because a
-  # wrong lot size silently scales every rupee figure in the output.
+  # Fallbacks only, here and in the instruments below. lot_size is read from
+  # Dhan's instrument master for the expiry being scanned, and strike_step is
+  # re-derived from the live chain, because a wrong lot size silently scales
+  # every rupee figure in the output.
   lot_size: 65              # NIFTY, per the master: was 25, then 75, now 65
   strike_step: 50
 

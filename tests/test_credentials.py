@@ -198,22 +198,61 @@ def test_the_page_never_puts_a_css_variable_in_an_svg_attribute():
     assert not re.findall(r'(?:stroke|fill|font-family|opacity)="var\(', page)
 
 
-def test_only_a_repeat_of_the_same_request_waits(monkeypatch):
+class Reply:
+    def __init__(self, status, text="", data=None):
+        self.status_code, self.text, self.data = status, text, data
+
+    def json(self):
+        return {"data": self.data, "status": "success"}
+
+
+def ask(expiry, token="t"):
+    return dhan._post("/optionchain", token, "1", {"UnderlyingScrip": 13, "Expiry": expiry})
+
+
+@pytest.fixture
+def wire(monkeypatch):
+    """Replies to hand out in order, and a log of what was sent."""
+    replies, sent = [], []
+    monkeypatch.setattr(dhan, "_recent", {})
+    monkeypatch.setattr(dhan, "_MIN_GAP", 0.3)
+    monkeypatch.setattr(dhan.requests, "post", lambda url, json, headers, **k: (
+        sent.append((json["Expiry"], headers["access-token"])) or replies.pop(0)))
+    return replies, sent
+
+
+def test_no_request_waits_and_a_quick_repeat_reuses_the_answer(wire):
     """Dhan's limit is per asset and expiry. Waiting before every request made each
     scan six seconds slower than it had to be."""
     import time
-    sent = []
-
-    class Ok:
-        status_code = 200
-        raise_for_status = staticmethod(lambda: None)
-        json = staticmethod(lambda: {"data": []})
-
-    monkeypatch.setattr(dhan.requests, "post", lambda *a, **k: sent.append(time.time()) or Ok())
-    monkeypatch.setattr(dhan, "_MIN_GAP", 0.4)
-    monkeypatch.setattr(dhan, "_free_at", {})
+    replies, sent = wire
+    replies += [Reply(200, data="A"), Reply(200, data="B"), Reply(200, data="C"), Reply(200, data="D")]
     start = time.time()
-    for expiry in ("2026-12-29", "2027-01-25", "2026-12-29"):
-        dhan._post("/optionchain", "t", "1", {"UnderlyingScrip": 13, "Expiry": expiry})
-    assert sent[1] - start < 0.2
-    assert sent[2] - sent[0] >= 0.39
+    assert (ask("dec"), ask("jan"), ask("dec")) == ("A", "B", "A")
+    assert ask("dec", token="new login") == "C", "an old login's answer was reused"
+    assert time.time() - start < 0.2
+    time.sleep(0.3)
+    assert ask("dec") == "D", "a stale chain was reused"
+
+
+def test_a_refusal_for_being_too_fast_is_tried_once_more(wire):
+    replies, sent = wire
+    replies += [Reply(429), Reply(200, data="A")]
+    assert ask("dec") == "A" and len(sent) == 2
+    replies += [Reply(429), Reply(429)]
+    with pytest.raises(RuntimeError, match="too fast"):
+        ask("jan")
+    assert len(sent) == 4, "kept asking, which can get the account blocked"
+
+
+def test_failures_name_the_cause(wire, monkeypatch):
+    replies, _ = wire
+    replies += [Reply(400, text='{"data":{"811":"Invalid Expiry Date"}}')]
+    with pytest.raises(RuntimeError, match="Invalid Expiry Date"):
+        ask("dec")
+
+    def offline(*a, **k):
+        raise dhan.requests.ConnectionError("no route")
+    monkeypatch.setattr(dhan.requests, "post", offline)
+    with pytest.raises(RuntimeError, match="internet connection"):
+        ask("dec")

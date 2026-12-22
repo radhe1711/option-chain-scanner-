@@ -30,7 +30,8 @@ def calibrate(cfg, oc, spot, T):
                                    cfg["model"]["max_iv_uncertainty"],
                                    cfg["model"].get("max_iv_uncertainty_rel"))
     total_var, smile = chain.fit_smile(ivs, forward, T, cfg["model"]["min_smile_strikes"])
-    modelled = set(ivs.strike.astype(float))
+    lo, hi = np.exp(smile["k_range"]) * forward
+    modelled = set(ivs.strike[ivs.strike.between(lo * (1 - 1e-9), hi * (1 + 1e-9))].astype(float))
     return df, forward, df_factor, total_var, {**parity, **iv_diag, **smile, "modelled": modelled}
 
 
@@ -282,6 +283,7 @@ def main(argv=None):
     else:
         pending = outlook.POOL.submit(outlook.context, inst)
         oc, spot, expiry = fetch_chain(inst, a.expiry)
+        inst["lot_size"] = cfg["market"]["lot_size"] = instruments.lot_size(inst, expiry)
         T, context = year_fraction(expiry), pending.result()
 
     rows, forward, atm_vol, diag, dens = run(cfg, a.direction, a.action, oc, spot, T, measure,
@@ -301,7 +303,7 @@ def main(argv=None):
     if target:
         p_in = dens.prob((dens.s >= target[0]) & (dens.s <= target[1]))
         print(f"the chain itself puts {p_in:.1%} probability on NIFTY settling inside that band")
-    print(f"calibration: parity resid {diag['parity_max_resid']:.3f} pts   "
+    print(f"calibration: parity resid {diag['parity_resid']:.3f} pts   "
           f"martingale err {diag['martingale_error_pts']:+.4f} pts   "
           f"smile strikes {diag['iv_strikes']} (+{diag['iv_strikes_dropped_noisy']} dropped noisy)   "
           f"broker-vs-own IV max {diag['iv_vs_broker_max_abs']*100:.2f} vol pts   "

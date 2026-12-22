@@ -74,8 +74,9 @@ def forward_and_discount(df, atm_window, T):
     forward = float(np.median(k + y / df_factor))
     if not 0.8 * spot < forward < 1.25 * spot:
         raise ValueError("calls and puts disagree about the price; the quotes are not usable")
-    resid = float(np.max(np.abs(y - df_factor * (forward - k))))
-    return forward, df_factor, {"parity_max_resid": resid, "strikes_used": len(d),
+    # The typical strike, not the worst: one dead quote is not a bad chain.
+    resid = float(np.median(np.abs(y - df_factor * (forward - k))))
+    return forward, df_factor, {"parity_resid": resid, "strikes_used": len(d),
                                "atm_window_used": used}
 
 
@@ -136,7 +137,7 @@ def strike_ivs(df, forward, df_factor, T, max_iv_uncertainty,
 
 # Smoothing strengths tried, weakest first. Unit-free: log-moneyness is measured in
 # standard deviations to expiry and variance as a multiple of its median.
-SMOOTHING = 10.0 ** np.arange(-4, 6)
+SMOOTHING = 10.0 ** np.arange(-8, 6, 0.5)
 
 
 def _smoothed(k, w, sd, w0, noise, strength):
@@ -145,7 +146,7 @@ def _smoothed(k, w, sd, w0, noise, strength):
     slope = spline.derivative()
     lo_k, hi_k = k[0], k[-1]
     lo_w, hi_w = float(spline(lo_k / sd)) * w0, float(spline(hi_k / sd)) * w0
-    # Beyond the quoted strikes total variance is continued LINEARLY in k, using
+    # Beyond the fitted strikes total variance is continued LINEARLY in k, using
     # the fitted slope at each edge. Holding it flat instead leaves a kink in the
     # call curve, and a kink makes the second derivative negative there, so the
     # density picks up spurious negative mass and the mean drifts off the
@@ -174,31 +175,47 @@ def fit_smile(ivs, forward, T, min_strikes):
     46% at worst. This one is as smooth as the quotes allow, in two steps:
 
       * the strongest smoothing that still passes within the quotes' own
-        uncertainty, by their median miss, so that one stale quote cannot decide it;
+        uncertainty: half the strikes near the money within one half-spread, and
+        four in five of all within two. Not all of them, so that one stale quote
+        cannot decide it;
       * then stronger until no strike is given a negative probability.
 
-    The same chains then misplace 1%, and 4% at worst.
+    The same chains then misplace 0.4%, and 1.7% at worst.
+
+    Only strikes within 4 standard deviations are used. NIFTY quotes options 21 of
+    them away a week before expiry, at a few paise, and left in they pulled the whole
+    curve: on live prices it missed the at-the-money options by 6 points.
     """
-    s = ivs.sort_values("strike")
+    s = ivs.sort_values("strike").drop_duplicates("strike")
     if len(s) < min_strikes:
         raise ValueError(
             f"only {len(s)} strikes have prices good enough to work out the odds, and "
             f"{min_strikes} are needed. This expiry is too thinly traded right now: try a "
             "nearer one, or scan again when the market is busier")
-    k = np.log(s.strike.to_numpy() / forward)
-    iv = s.iv.to_numpy()
-    keep = np.r_[True, np.diff(k) > 1e-12]
-    k, iv, unc = k[keep], iv[keep], s.iv_uncertainty.to_numpy()[keep]
+    k, iv = np.log(s.strike.to_numpy() / forward), s.iv.to_numpy()
+    nearest = np.argsort(np.abs(k))
+    sd = float(np.median(iv[nearest[:5]]) * np.sqrt(T))
+    use = np.sort(nearest[:max(min_strikes, int((np.abs(k) <= 4.0 * sd).sum()))])
+    k, iv = k[use], iv[use]
     w = iv ** 2 * T
-    sd, w0 = float(np.median(iv) * np.sqrt(T)), float(np.median(w))
-    noise = np.maximum(2.0 * unc / iv, 0.002)            # relative, in variance
+    w0 = float(np.median(w))
+    noise = np.maximum(2.0 * s.iv_uncertainty.to_numpy()[use] / iv, 0.002)   # of variance
 
+    core = np.abs(k) <= 2.5 * sd
+    core = core if core.sum() >= 4 else np.ones(len(k), bool)
     fits = [_smoothed(k, w, sd, w0, noise, strength) for strength in SMOOTHING]
-    miss = [1.4826 * np.median(np.abs((f(k) / w - 1.0) / noise)) for f, _ in fits]
-    first = max((i for i, m in enumerate(miss) if m <= 1.0), default=0)
+    miss = [np.abs((f(k) / w - 1.0) / noise) for f, _ in fits]
+    first = max((i for i, m in enumerate(miss)
+                 if np.median(m[core]) <= 1.0 and np.percentile(m, 80) <= 2.0), default=0)
+    atm = fits[first][0](0.0)
     for total_var, slopes in fits[first:]:
+        # Prices this inconsistent have no clean curve near them. Keep the one that
+        # matches the prices: what is still negative is reported as a rough chain.
+        if abs(total_var(0.0) / atm - 1.0) > 0.1:
+            total_var, slopes = fits[first]
+            break
         d = density.build(total_var, forward, 1.0, T, 8.0, 2001).diagnostics
-        if d["negative_mass_clipped"] <= 1e-4:
+        if d["negative_mass_clipped"] <= 1e-3:
             break
     return total_var, {"k_range": (float(k[0]), float(k[-1])),
                        "wing_slopes": slopes,

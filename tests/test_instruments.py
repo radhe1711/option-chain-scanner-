@@ -10,7 +10,7 @@ import math
 import pytest
 import yaml
 
-from optionscan import cli, instruments, payoff, structures, synthetic
+from optionscan import app, cli, instruments, payoff, structures, synthetic
 
 CFG = yaml.safe_load(open("config.yaml"))
 T_ = synthetic.TRUTH["T"]
@@ -31,6 +31,41 @@ def opt(exch, instr, sym, lot, expiry, strike):
 
 
 # --- parsing the master ---------------------------------------------------
+
+def test_each_expiry_keeps_its_own_lot_size(monkeypatch):
+    """December 2026: SENSEX was 20 a lot until year end and 25 from January. Using the
+    last one in the file made every rupee figure 25% too big, and BHEL's half its size."""
+    t = instruments.parse(master([
+        "BSE,I,51,INDEX,0,SENSEX,1,x,,0,,0.05,,ID,,SENSEX",
+        *(opt("BSE", "OPTIDX", "SENSEX", lot, f"{day} 15:30:00", k)
+          for day, lot in (("2026-12-24", 20), ("2026-12-31", 20), ("2027-01-07", 25))
+          for k in (80000, 80100))]))
+    monkeypatch.setattr(instruments, "load", lambda: t)
+    for inst in (t["SENSEX"], instruments.resolve("SENSEX", CFG)):   # listed, and from config
+        lots = [instruments.lot_size(inst, e) for e in (
+            "2026-12-24", "2026-12-31", "2027-01-07", "2027-01-14")]
+        assert lots == [20, 20, 25, 25]
+    monkeypatch.setattr(instruments, "load", dict)                   # no internet
+    assert instruments.lot_size(instruments.resolve("NIFTY", CFG), "2026-12-29") == 65
+
+
+def test_a_scan_uses_the_lot_of_the_expiry_it_was_asked_for(monkeypatch):
+    monkeypatch.setattr(instruments, "load", lambda: {"SENSEX": {"lots": {"2099-12-24": 20,
+                                                                          "2100-01-07": 25}}})
+    monkeypatch.setattr(app.outlook, "context", lambda inst: {})
+    monkeypatch.setattr(app.cli, "year_fraction", lambda e: T_)
+    monkeypatch.setattr(app.cli, "fetch_chain", lambda inst, e: (*synthetic.build(), e))
+    for expiry, lot in (("2099-12-24", 20), ("2100-01-07", 25)):
+        d = app.app.test_client().post("/api/scan", json={
+            "instrument": "SENSEX", "expiry": expiry, "direction": "neutral",
+            "action": "sell"}).get_json()
+        assert d["meta"]["lot_size"] == lot
+        short = next(r for r in d["rows"] if r["name"] == "iron_condor")
+        K = [g["strike"] for g in short["legs"]]
+        credit = -sum(g["qty"] * g["fill"] for g in short["legs"])
+        worst = lot * (max(K[1] - K[0], K[3] - K[2]) - credit)
+        assert -short["max_loss"] == pytest.approx(worst, rel=0.05)      # and charges
+
 
 def test_prefers_nse_over_bse_for_the_same_name():
     """The same symbol has DIFFERENT security ids per exchange and BSE rows come
@@ -66,7 +101,8 @@ def test_lot_size_and_strike_step_come_from_the_master():
              for k in range(25000, 26001, 500)]
     t = instruments.parse(master(rows))
     assert t["NIFTY"] == {"name": "NIFTY", "kind": "index", "exchange": "NSE",
-                          "scrip": 13, "lot_size": 65, "strike_step": 50.0}
+                          "scrip": 13, "lot_size": 65, "strike_step": 50.0,
+                          "lots": {"2027-01-28": 65, "2027-06-24": 65}}
 
 
 def test_rows_without_an_underlying_id_are_dropped():
@@ -249,7 +285,8 @@ def test_api_lists_instruments_and_scans_one():
     assert m["instrument"] == "BANKNIFTY" and m["lot_size"] == 30
 
 
-def test_api_refuses_an_unknown_instrument_with_a_usable_message():
+def test_api_refuses_an_unknown_instrument_with_a_usable_message(monkeypatch):
+    monkeypatch.setattr(instruments, "load", lambda: {"ACME": {}})
     from optionscan import app as webapp
     r = webapp.app.test_client().post("/api/scan", json={
         "direction": "neutral", "action": "sell", "synthetic": True,

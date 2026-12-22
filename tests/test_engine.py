@@ -1,6 +1,7 @@
 """Proof that the engine does what it claims. Every number the scanner prints
 depends on one of these invariants holding."""
 import numpy as np
+import pandas as pd
 import pytest
 import yaml
 
@@ -46,15 +47,43 @@ def test_forward_and_discount_recovered(calibrated):
     _, fwd, dfac, _, diag = calibrated
     assert abs(fwd - T_["forward"]) < 1.0            # within 1 index point
     assert abs(dfac - T_["df"]) < 5e-4
-    assert diag["parity_max_resid"] < 0.5
+    assert diag["parity_resid"] < 0.5
 
 
 def test_smile_recovered_across_quoted_strikes(calibrated):
     _, fwd, _, tv, diag = calibrated
     lo, hi = diag["k_range"]
     k = np.linspace(lo, hi, 60)
-    fitted = np.sqrt(tv(k) / T_["T"])
-    assert np.max(np.abs(fitted - synthetic.true_vol(k))) < 0.004   # < 0.4 vol pts
+    miss = np.abs(np.sqrt(tv(k) / T_["T"]) - synthetic.true_vol(k))
+    sd = diag["atm_vol"] * np.sqrt(T_["T"])
+    assert np.max(miss[np.abs(k) < 1.5 * sd]) < 0.001   # < 0.1 vol pts where the odds are
+    assert np.max(miss) < 0.0055     # the last quote's own spread is worth 0.52 vol pts
+
+
+def quotes(z, vol, T, spread):
+    """Quotes at z standard deviations from a forward of 25,000, with no noise."""
+    k = z * 0.11 * np.sqrt(T)
+    return pd.DataFrame({"strike": 25000 * np.exp(k), "iv": vol,
+                         "iv_uncertainty": np.full(len(z), spread)})
+
+
+def test_far_away_strikes_do_not_bend_the_curve_at_the_money():
+    """Live NIFTY on 22 Dec 2026: strikes 21 standard deviations out were quoted, and
+    left in they made the curve miss the at-the-money options by 6 points."""
+    z = np.linspace(-21, 14, 141)
+    vol = 0.11 + 0.012 * (np.sqrt(1 + z ** 2) - 1) + 0.02 * np.maximum(np.abs(z) - 5, 0)
+    tv, diag = chain.fit_smile(quotes(z, vol, 0.02, 0.0004), 25000.0, 0.02, 6)
+    assert abs(diag["atm_vol"] - 0.11) < 0.0025
+    assert diag["k_range"][0] > -5 * 0.11 * np.sqrt(0.02)
+
+
+def test_a_steep_smile_never_gives_zero_volatility():
+    """Live APLAPOLLO on 22 Dec 2026: 19% at the money, 102% far out, and the curve
+    dipped to zero in between, so no trade was ever found."""
+    z = np.concatenate([np.linspace(-6, 2, 14), np.linspace(2.5, 14, 24)])
+    vol = 0.18 + 0.065 * np.abs(z)
+    tv, diag = chain.fit_smile(quotes(z, vol, 0.02, 0.004), 25000.0, 0.02, 6)
+    assert 0.15 < diag["atm_vol"] < 0.27
 
 
 def test_own_iv_agrees_with_broker_iv(calibrated):
