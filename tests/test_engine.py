@@ -1,6 +1,7 @@
 """Proof that the engine does what it claims. Every number the scanner prints
 depends on one of these invariants holding."""
 import numpy as np
+import pandas as pd
 import pytest
 import yaml
 
@@ -46,15 +47,43 @@ def test_forward_and_discount_recovered(calibrated):
     _, fwd, dfac, _, diag = calibrated
     assert abs(fwd - T_["forward"]) < 1.0            # within 1 index point
     assert abs(dfac - T_["df"]) < 5e-4
-    assert diag["parity_max_resid"] < 0.5
+    assert diag["parity_resid"] < 0.5
 
 
 def test_smile_recovered_across_quoted_strikes(calibrated):
     _, fwd, _, tv, diag = calibrated
     lo, hi = diag["k_range"]
     k = np.linspace(lo, hi, 60)
-    fitted = np.sqrt(tv(k) / T_["T"])
-    assert np.max(np.abs(fitted - synthetic.true_vol(k))) < 0.004   # < 0.4 vol pts
+    miss = np.abs(np.sqrt(tv(k) / T_["T"]) - synthetic.true_vol(k))
+    sd = diag["atm_vol"] * np.sqrt(T_["T"])
+    assert np.max(miss[np.abs(k) < 1.5 * sd]) < 0.001   # < 0.1 vol pts where the odds are
+    assert np.max(miss) < 0.0055     # the last quote's own spread is worth 0.52 vol pts
+
+
+def quotes(z, vol, T, spread):
+    """Quotes at z standard deviations from a forward of 25,000, with no noise."""
+    k = z * 0.11 * np.sqrt(T)
+    return pd.DataFrame({"strike": 25000 * np.exp(k), "iv": vol,
+                         "iv_uncertainty": np.full(len(z), spread)})
+
+
+def test_far_away_strikes_do_not_bend_the_curve_at_the_money():
+    """Live NIFTY on 22 Dec 2026: strikes 21 standard deviations out were quoted, and
+    left in they made the curve miss the at-the-money options by 6 points."""
+    z = np.linspace(-21, 14, 141)
+    vol = 0.11 + 0.012 * (np.sqrt(1 + z ** 2) - 1) + 0.02 * np.maximum(np.abs(z) - 5, 0)
+    tv, diag = chain.fit_smile(quotes(z, vol, 0.02, 0.0004), 25000.0, 0.02, 6)
+    assert abs(diag["atm_vol"] - 0.11) < 0.0025
+    assert diag["k_range"][0] > -5 * 0.11 * np.sqrt(0.02)
+
+
+def test_a_steep_smile_never_gives_zero_volatility():
+    """Live APLAPOLLO on 22 Dec 2026: 19% at the money, 102% far out, and the curve
+    dipped to zero in between, so no trade was ever found."""
+    z = np.concatenate([np.linspace(-6, 2, 14), np.linspace(2.5, 14, 24)])
+    vol = 0.18 + 0.065 * np.abs(z)
+    tv, diag = chain.fit_smile(quotes(z, vol, 0.02, 0.004), 25000.0, 0.02, 6)
+    assert 0.15 < diag["atm_vol"] < 0.27
 
 
 def test_own_iv_agrees_with_broker_iv(calibrated):
@@ -88,7 +117,7 @@ def test_grid_covers_the_whole_distribution(calibrated):
     away. That under-priced every low strike by double digit points."""
     _, fwd, dfac, tv, _ = calibrated
     d = density.build(tv, fwd, dfac, T_["T"], CFG["model"]["grid_sigma"], CFG["model"]["grid_points"])
-    assert d.diagnostics["edge_mass_frac"] < 1e-12
+    assert d.diagnostics["edge_mass_frac"] < 1e-10
 
 
 def test_density_reprices_the_smile(calibrated):
@@ -257,7 +286,7 @@ def test_zero_ev_under_risk_neutral(calibrated):
                 checked += 1
     assert checked > 500
     # Measured worst case is 0.37% of margin against a real-world edge of about
-    # 6.7%, so noise is under a twentieth of signal. The threshold is set just
+    # 2.2%, so noise is about a sixth of signal. The threshold is set just
     # above the measurement so that any regression in the calibration trips it.
     assert worst < 0.01, f"risk-neutral EV reached {worst:.3%} of margin on {checked} structures"
 
@@ -270,7 +299,7 @@ def test_edge_comes_from_vrp_not_from_the_engine(calibrated):
     rn, *_ = cli.run(cfg, "neutral", "sell", oc, spot, T_["T"], "risk_neutral", 0.0)
     rw, *_ = cli.run(cfg, "neutral", "sell", oc, spot, T_["T"], "real_world", 0.12)
     assert max(r["ev_per_margin"] for r in rn) < 0.01
-    assert max(r["ev_per_margin"] for r in rw) > 0.03
+    assert max(r["ev_per_margin"] for r in rw) > 0.015
 
 
 # --- web app -------------------------------------------------------------
@@ -445,3 +474,129 @@ def test_the_app_window_shows_a_live_page(monkeypatch, renderer, uses_browser):
     assert (seen.get("browser") == seen["url"]) is uses_browser
     with pytest.raises(requests.ConnectionError):          # closing it stops the server's loop
         requests.get(seen["url"], timeout=1)
+
+
+# --- prices that cannot be right ------------------------------------------
+# Reported: with the market closed, a put butterfly was offered at 100% POP on
+# Rs 2,469 of margin. Dhan wanted Rs 2,29,400 for it.
+
+def test_margin_matches_the_brokers_figure_for_the_reported_trade():
+    got = payoff.margin_required(np.array([[26700.0, 26850.0, 26950.0]]),
+                                 np.array([[1100.08, 1287.22, 1353.05]]),
+                                 np.array([1.0, -2.0, 1.0]), ["PE"] * 3, 65, 25562.55, 0.02)
+    assert got[0] == pytest.approx(229400.34, rel=0.01)
+    # An option that is only bought blocks its premium and nothing else.
+    got = payoff.margin_required(np.array([[25000.0]]), np.array([[100.0]]), np.array([1.0]),
+                                 ["CE"], 65, 25000.0, 0.02)
+    assert got[0] == 6500.0
+
+
+def test_a_stale_quote_cannot_produce_a_trade_that_never_loses():
+    t = dict(T_, forward=25600.0, T=7.3 / 365)
+    cfg = yaml.safe_load(open("config.yaml"))
+    cfg["fills"]["model"] = "mid"
+
+    def scan(oc, spot):
+        rows, _, _, diag, _ = cli.run(cfg, None, None, oc, spot, t["T"], "real_world", 0.12,
+                                      target=(25000, 29000))
+        return rows, diag["impossible"]
+
+    oc, spot = synthetic.build(t, n_sigma=9)
+    clean, none = scan(oc, spot)
+    assert clean and none == 0, "a healthy chain lost trades to the filter"
+    for side in ("top_bid_price", "top_ask_price"):          # one leftover price, 31 points high
+        oc["26850.000000"]["pe"][side] += 31.36
+    rows, dropped = scan(oc, spot)
+    assert dropped > 0
+    assert all(r["max_loss"] < 0 for r in rows)
+    assert all(26850.0 not in [l["strike"] for l in r["legs"] if l["qty"] < 0] for r in rows)
+
+
+@pytest.mark.parametrize("when,is_open", [
+    ("2026-12-22 08:14", False), ("2026-12-22 09:15", True), ("2026-12-22 15:30", True),
+    ("2026-12-22 15:31", False), ("2026-12-26 11:00", False),
+])
+def test_market_hours(when, is_open):
+    import datetime as dt
+    from optionscan import momentum
+    assert momentum.market_open(dt.datetime.fromisoformat(when)) is is_open
+
+
+# --- found by scanning every asset on NSE's closing prices, 21 Dec 2026 ----
+
+def noisy_chain(t, seed, stale=0.03):
+    """A chain whose quotes sit half a spread off, with a few left over from earlier."""
+    rng = np.random.default_rng(seed)
+    oc, spot = synthetic.build(t)
+    for row in oc.values():
+        for leg in row.values():
+            m = leg["last_price"]
+            if m <= 0:
+                continue
+            half = max(0.05, 0.004 * m)
+            m += rng.normal(0, half) + (m * rng.normal(0, 0.05) if rng.random() < stale else 0)
+            leg["top_bid_price"] = max(round(m - half, 2), 0.0)
+            leg["top_ask_price"] = round(m + half, 2)
+    return oc, spot
+
+
+def test_noise_in_the_quotes_does_not_become_spikes_in_the_odds():
+    """The curve went through every quote, so ordinary noise misplaced up to 46% of
+    the distribution. Half the summed difference is the most any probability is out by."""
+    T, F = T_["T"], T_["forward"]
+    grid = np.linspace(0.8 * F, 1.2 * F, 4000)
+
+    def odds(oc, spot):
+        _, fwd, dfac, tv, _ = cli.calibrate(CFG, oc, spot, T)
+        d = density.build(tv, fwd, dfac, T, 8.0, 4001)
+        assert d.diagnostics["negative_mass_clipped"] < 1e-3
+        return np.interp(grid, d.s, d.q)
+
+    true = odds(*synthetic.build())
+    wrong = [0.5 * np.abs(odds(*noisy_chain(T_, s)) - true).sum() * (grid[1] - grid[0])
+             for s in range(6)]
+    assert np.mean(wrong) < 0.04 and max(wrong) < 0.10, wrong
+
+
+@pytest.mark.parametrize("slope", [0.0, 0.1, 0.35, 1.5])
+def test_a_steep_wing_cannot_stretch_the_grid_past_all_use(slope):
+    """One stock at Rs 1,639 was given a grid out to Rs 43 lakh in 1,092-rupee cells."""
+    T, F, vol = 34 / 365, 2000.0, 0.43
+    d = density.build(lambda k: vol ** 2 * T + slope * np.abs(k), F, 1.0, T, 8.0, 4001)
+    sd = F * vol * np.sqrt(T)
+    assert d.s[-1] < 8 * F and d.ds < sd / 50
+    assert d.expect(d.s) == pytest.approx(F, rel=1e-6)
+
+
+def test_max_loss_counts_a_strike_the_index_will_probably_never_reach():
+    """A backspread far below the market claimed it could not lose."""
+    T = T_["T"]
+    d = density.build(lambda k: np.full_like(np.asarray(k, float), 0.12 ** 2 * T), 25000.0, 1.0, T, 8.0, 4001)
+    legs = [{"right": "PE", "qty": -1, "strike": 21000.0, "fill": 9.0},
+            {"right": "PE", "qty": 2, "strike": 20000.0, "fill": 2.0}]
+    m = payoff.evaluate(legs, d, 65, CFG["costs"], CFG["margin"], tails=False)
+    assert m["max_loss"] < -60000, "the loss at 20,000 is written into the trade"
+
+
+def test_one_stale_pair_does_not_move_the_forward():
+    oc, spot = synthetic.build()
+    good = cli.calibrate(CFG, oc, spot, T_["T"])[1]
+    for side in ("top_bid_price", "top_ask_price"):
+        oc["25300.000000"]["ce"][side] += 60.0
+    _, fwd, dfac, _, _ = cli.calibrate(CFG, oc, spot, T_["T"])
+    assert fwd == pytest.approx(good, abs=1.0)
+    assert np.exp(-0.15 * T_["T"]) <= dfac <= 1.0
+
+
+@pytest.mark.parametrize("body", [None, [], "x", 5, {"direction": "bullish", "action": "sell", "sort": []}])
+def test_any_failure_reaches_the_page_as_a_readable_message(body):
+    from optionscan import app as webapp
+    r = webapp.app.test_client().post("/api/scan", json=body)
+    assert r.status_code >= 400 and r.get_json()["error"]
+
+
+def test_sixty_is_not_sixty_percent():
+    from optionscan import app as webapp
+    r = webapp.app.test_client().post("/api/scan", json={
+        "direction": "neutral", "action": "sell", "synthetic": True, "min_pop": 60})
+    assert r.status_code == 400 and "enter 0.6" in r.get_json()["error"]

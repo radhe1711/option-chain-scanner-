@@ -94,14 +94,30 @@ def _bounds(total_var, T, n_sigma):
         if abs(new_lo - lo_w) < 1e-6 and abs(new_hi - hi_w) < 1e-6:
             break
         lo_w, hi_w = max(lo_w, new_lo), max(hi_w, new_hi)
+    # A steep wing makes that run away: one stock at Rs 1,639 got a grid reaching
+    # Rs 43 lakh, with every real price inside two of its cells. Stop where options
+    # are worth nothing at all, and never go past a seventh or seven times the price.
+    lo_w, hi_w = min(lo_w, 2.0), min(hi_w, 2.0)
+    k = np.linspace(0.0, 1.0, 400)[1:]
+    lo_w = _worthless_from(lo_w * k, -lo_w * k, "PE", total_var, T)
+    hi_w = _worthless_from(hi_w * k, hi_w * k, "CE", total_var, T)
     return lo_w, hi_w
+
+
+def _worthless_from(width, k, right, total_var, T):
+    value = bs.price(1.0, np.exp(k), np.sqrt(total_var(k) / T), T, 1.0, right)
+    dead = np.flatnonzero(value < 1e-13)
+    return float(width[dead[0]] if dead.size else width[-1])
 
 
 def build(total_var, forward, df_factor, T, n_sigma, n_points, label="risk_neutral"):
     atm_vol = float(np.sqrt(total_var(0.0) / T))
     lo_w, hi_w = _bounds(total_var, T, n_sigma)
     lo, hi = forward * np.exp(-lo_w), forward * np.exp(hi_w)
-    s_grid = np.linspace(lo, hi, int(n_points))
+    # At least 80 cells to one standard deviation: near expiry the far wings are
+    # hundreds of them away, and a fixed count left NIFTY with cells 43 points wide.
+    cells = min((hi - lo) / (forward * atm_vol * np.sqrt(T)) * 80, 60_000)
+    s_grid = np.linspace(lo, hi, max(int(n_points), int(cells) + 1))
     calls = _call_curve(total_var, forward, df_factor, T, s_grid)
 
     h = s_grid[1] - s_grid[0]

@@ -37,6 +37,15 @@ _CSRF = secrets.token_urlsafe(32)
 _HOST = "127.0.0.1"
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
 
+
+@app.errorhandler(Exception)
+def failed(e):
+    """Whatever goes wrong reaches the page as a message it can show. Without this
+    the page gets an HTML error it cannot read and reports nonsense about JSON."""
+    code = getattr(e, "code", None)
+    return jsonify({"error": f"{type(e).__name__}: {e}"}), code if isinstance(code, int) else 500
+
+
 CRED_FIELDS = ("DHAN_CLIENT_ID", "DHAN_PIN", "DHAN_TOTP_SECRET", "DHAN_ACCESS_TOKEN")
 
 # Files an older version of this program wrote. Nothing writes them now; they
@@ -256,8 +265,15 @@ def scan():
         return jsonify({"error": "target must be a price level above zero"}), 400
     if not 0.0 <= vrp < 1.0:
         return jsonify({"error": "vrp must be between 0 and 1"}), 400
-    if body.get("fills"):
-        cfg["fills"]["model"] = body["fills"]
+    if not 0.0 <= cfg["scan"]["min_pop"] <= 1.0:
+        return jsonify({"error": "the minimum probability must be between 0 and 1: "
+                                 "for 60%, enter 0.6"}), 400
+    if body.get("fills", "touch") not in ("touch", "mid"):
+        return jsonify({"error": "fills must be touch or mid"}), 400
+    if body.get("measure", "real_world") not in ("real_world", "risk_neutral"):
+        return jsonify({"error": "measure must be real_world or risk_neutral"}), 400
+    cfg["fills"]["model"] = body.get("fills", cfg["fills"]["model"])
+    cfg["scan"]["top_n"] = min(max(cfg["scan"]["top_n"], 1), 100)
     try:
         inst = instruments.resolve(body.get("instrument"), cfg)
     except RuntimeError as e:
@@ -272,9 +288,10 @@ def scan():
                 oc, spot = synthetic.build()
                 T, expiry, context = synthetic.TRUTH["T"], "synthetic", None
             else:
-                # News and flows load while Dhan's own rate limit is being waited out.
+                # News and flows load while Dhan answers.
                 pending = outlook.POOL.submit(outlook.context, inst)
-                oc, spot, expiry = cli.fetch_chain(cfg, inst, body.get("expiry"))
+                oc, spot, expiry = cli.fetch_chain(inst, body.get("expiry"))
+                inst["lot_size"] = cfg["market"]["lot_size"] = instruments.lot_size(inst, expiry)
                 T, context = cli.year_fraction(expiry), pending.result()
             rows, forward, atm_vol, diag, dens = cli.run(
                 cfg, body.get("direction"), body.get("action"), oc, spot, T,
@@ -318,12 +335,13 @@ def scan():
             "days": T * 365, "measure": dens.label,
             "vrp": vrp,
             "candidates": len(rows),
-            "parity_resid": diag["parity_max_resid"],
+            "parity_resid": diag["parity_resid"],
             "martingale_err": diag["martingale_error_pts"],
             "smile_strikes": diag["iv_strikes"], "dropped": diag["iv_strikes_dropped_noisy"],
             "iv_vs_broker": diag["iv_vs_broker_max_abs"],
             "mass_outside": diag["mass_outside_quoted_strikes"],
-            "sort": diag["sort"],
+            "sort": diag["sort"], "market_open": diag["market_open"],
+            "impossible": diag["impossible"], "neg_mass": diag["negative_mass_clipped"],
             "momentum": diag["momentum"], "outlook": diag["outlook"],
             "auto_range_prob": diag.get("auto_range_prob"),
             "range": list(target) if target else None,

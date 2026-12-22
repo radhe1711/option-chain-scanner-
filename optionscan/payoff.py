@@ -69,6 +69,26 @@ def net_greeks(legs, forward, total_var, T, df_factor, lot):
     return agg
 
 
+def margin_required(K, P, qty, rights, lot, spot, exposure):
+    """What the broker blocks per candidate, in the three parts NSE charges.
+
+    The premium of the bought legs, which is paid up front and not offset by what
+    the sold legs bring in; the exposure margin on every short lot, which a hedge
+    does not reduce; and the worst the legs can pay at expiry, which is what SPAN
+    comes to for a defined-risk position. Within about 2% of Dhan's calculator for
+    spreads, condors and butterflies; 16-31% too high for backspreads.
+
+    shortcut: SPAN is taken as the full worst payoff, and the delivery margin on a
+    stock's in-the-money bought legs in its last four trading days is left out (2% of
+    contract value on the first of them); ask Dhan's margincalculator/multi if an
+    exact figure is ever needed.
+    """
+    worst = _pnl_at(K, K, lot * qty, rights, np.zeros(len(K))).min(1)
+    return (lot * (P * np.maximum(qty, 0)).sum(1)
+            + exposure * spot * lot * np.maximum(-qty, 0).sum()
+            - np.minimum(worst, 0.0))
+
+
 def evaluate(legs, dens, lot, cost_cfg, margin_cfg, target=None, tails=True):
     """Metrics for one structure. `target` is an optional (lo, hi) index band.
 
@@ -88,9 +108,14 @@ def evaluate(legs, dens, lot, cost_cfg, margin_cfg, target=None, tails=True):
     # would overstate both the loss and the margin blocked against it.
     lo, hi = dens.quantile(1e-4), dens.quantile(1.0 - 1e-4)
     win = (dens.s >= lo) & (dens.s <= hi)
-    max_loss = float(pnl[win].min())
+    # The strikes count however unlikely they are: that loss is written into the trade.
+    corners = curve(legs, np.array([lg["strike"] for lg in legs], float), lot, cost_cfg, dens.df)[0]
+    max_loss = float(min(pnl[win].min(), corners.min()))
     max_profit = float(pnl[win].max())
-    margin = abs(max_loss) * margin_cfg["multiplier"]
+    col = lambda key: np.array([[lg[key] for lg in legs]], float)
+    margin = float(margin_required(col("strike"), col("fill"), col("qty")[0],
+                                   [lg["right"] for lg in legs], lot, dens.forward,
+                                   margin_cfg.get("exposure", 0.02))[0])
 
     # CVaR and the breakeven points are reported, never filtered on, so they
     # are skipped while ranking and filled in afterwards for the handful of
@@ -107,7 +132,7 @@ def evaluate(legs, dens, lot, cost_cfg, margin_cfg, target=None, tails=True):
         cvar5 = float(np.sum(pnl[order][tail] * w[tail]) / np.sum(w[tail]))
 
     credit = net_cashflow(legs, lot)
-    span = credit + abs(max_loss)
+    span = credit - max_loss
     ev = dens.expect(pnl)
     extra = {}
     if target is not None:
@@ -138,7 +163,7 @@ def evaluate(legs, dens, lot, cost_cfg, margin_cfg, target=None, tails=True):
         "cvar5": cvar5,
         "entry_costs": entry,
         "cost_breakdown": breakdown,
-        "breakevens": breakevens(dens.s, pnl) if tails else [],
+        "breakevens": breakevens(dens.s[win], pnl[win]) if tails else [],
         "pnl_curve": pnl,
     }
 
@@ -167,7 +192,7 @@ def _extreme_points(p, grid, lo, hi):
     return grid[np.concatenate([np.clip(p, lo, hi), np.clip(p - 1, lo, hi)], axis=1)]
 
 
-def screen(block, dens, lot, cost_cfg, margin_cfg, target=None, level=None):
+def screen(block, dens, lot, cost_cfg, margin_cfg, target=None, level=None, fair=None):
     """Ranking metrics for one template's candidates, as arrays.
 
     Same numbers as `evaluate`, computed without ever building a payoff curve.
@@ -180,6 +205,10 @@ def screen(block, dens, lot, cost_cfg, margin_cfg, target=None, level=None):
     `evaluate` is still what produces the curve, CVaR and break-evens for the
     handful of rows actually shown; this is the filter the whole search runs
     through.
+
+    `fair` is the chain's own risk-neutral density. Under it a trade is worth its
+    costs and half-spreads less than nothing, so one that comes out ahead contains
+    a price that cannot be right: `free_money` marks it.
     """
     legs, K, P = block["legs"], block["strike"], block["fill"]
     qty = np.array([lg["qty"] for lg in legs], float)
@@ -202,9 +231,10 @@ def screen(block, dens, lot, cost_cfg, margin_cfg, target=None, level=None):
     credit = -(P * (qty * lot)).sum(1)
     carried = (credit - entry) / dens.df
 
-    ev = carried * cm[-1]
-    for j, right in enumerate(rights):
-        ev = ev + coef[j] * dens.intrinsic_mean(right, K[:, j])
+    def mean(d):
+        return carried * d._cum()[0][-1] + sum(
+            coef[j] * d.intrinsic_mean(right, K[:, j]) for j, right in enumerate(rights))
+    ev = mean(dens)
 
     # Kinks, in order, with the grid's own ends as the outer bounds.
     X = np.empty((n, L + 2))
@@ -234,9 +264,10 @@ def screen(block, dens, lot, cost_cfg, margin_cfg, target=None, level=None):
     wlo = int(np.searchsorted(s, dens.quantile(1e-4), "left"))
     whi = int(np.searchsorted(s, dens.quantile(1.0 - 1e-4), "right")) - 1
     Yw = _pnl_at(_extreme_points(p, s, wlo, whi), K, coef, rights, carried)
-    max_loss, max_profit = Yw.min(1), Yw.max(1)
-    margin = np.abs(max_loss) * margin_cfg["multiplier"]
-    span = credit + np.abs(max_loss)
+    max_loss = np.minimum(Yw.min(1), _pnl_at(K, K, coef, rights, carried).min(1))
+    max_profit = Yw.max(1)
+    margin = margin_required(K, P, qty, rights, lot, dens.forward, margin_cfg.get("exposure", 0.02))
+    span = credit - max_loss
 
     with np.errstate(divide="ignore", invalid="ignore"):
         out = {
@@ -245,6 +276,8 @@ def screen(block, dens, lot, cost_cfg, margin_cfg, target=None, level=None):
             "ev_per_margin": np.where(margin > 0, ev / margin, np.nan),
             "credit_to_width": np.where(span > 0, credit / span, np.nan),
         }
+    if fair is not None:
+        out["free_money"] = mean(fair) > 0
     if level is not None:
         out["pnl_at_level"] = _pnl_at(np.full((n, 1), float(level)), K, coef, rights, carried)[:, 0]
     if target is not None:

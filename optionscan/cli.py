@@ -17,46 +17,21 @@ def year_fraction(expiry, now=None):
     return max((exp - now).total_seconds() / (365.0 * 24 * 3600), 1.0 / (365 * 24))
 
 
-_SEGMENT = {}            # symbol -> the segment Dhan accepted, for this process
-
-
-def fetch_chain(cfg, inst, expiry=None):
-    """(oc, spot, expiry) for one instrument, settling a stock's segment once.
-
-    Dhan documents UnderlyingSeg=IDX_I for indices but not the stock
-    equivalent, so market.stock_segments lists the candidates and the first
-    that returns an expiry list is remembered. The memo is per process: a
-    one-shot CLI run pays one extra call, the long-running UI pays it once.
-    """
-    tried = []
-    for seg in ([_SEGMENT[inst["name"]]] if inst["name"] in _SEGMENT else
-                ([inst["segment"]] if inst["kind"] == "index"
-                 else list(dict.fromkeys([inst["segment"]]
-                           + list(cfg["market"].get("stock_segments") or []))))):
-        try:
-            exps = dhan.expiry_list(inst["scrip"], seg)
-        except Exception as e:
-            tried.append(f"{seg}: {type(e).__name__}: {e}")
-            continue
-        _SEGMENT[inst["name"]] = seg
-        exp = expiry or exps[0]
-        oc, spot = dhan.option_chain(inst["scrip"], seg, exp)
-        return oc, spot, exp
-    raise RuntimeError(
-        f"could not read an option chain for {inst['name']} (scrip {inst['scrip']}). "
-        "Tried these underlying segments:\n  " + "\n  ".join(tried)
-        + "\nIf one of them is right for stocks, put it first in "
-          "market.stock_segments in config.yaml.")
+def fetch_chain(inst, expiry=None):
+    """(oc, spot, expiry) for one instrument; the nearest expiry unless one is given."""
+    expiry = expiry or dhan.expiry_list(inst["scrip"], inst["segment"])[0]
+    return *dhan.option_chain(inst["scrip"], inst["segment"], expiry), expiry
 
 
 def calibrate(cfg, oc, spot, T):
     df = chain.normalise(oc, spot)
-    forward, df_factor, parity = chain.forward_and_discount(df, cfg["model"]["atm_window"])
+    forward, df_factor, parity = chain.forward_and_discount(df, cfg["model"]["atm_window"], T)
     ivs, iv_diag = chain.strike_ivs(df, forward, df_factor, T,
                                    cfg["model"]["max_iv_uncertainty"],
                                    cfg["model"].get("max_iv_uncertainty_rel"))
     total_var, smile = chain.fit_smile(ivs, forward, T, cfg["model"]["min_smile_strikes"])
-    modelled = set(ivs.strike.astype(float))
+    lo, hi = np.exp(smile["k_range"]) * forward
+    modelled = set(ivs.strike[ivs.strike.between(lo * (1 - 1e-9), hi * (1 + 1e-9))].astype(float))
     return df, forward, df_factor, total_var, {**parity, **iv_diag, **smile, "modelled": modelled}
 
 
@@ -166,9 +141,13 @@ def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=Non
     if sort == "target" and level is None:
         raise ValueError("ranking by target needs the level you expect at expiry")
     # Always the real-world distribution: risk_neutral is a diagnostic, not a forecast.
-    rw = dens if measure == "real_world" else density.build(
-        density.to_real_world(tv_rn, vrp), forward, df_factor, T,
-        cfg["model"]["grid_sigma"], cfg["model"]["grid_points"])
+    grid = forward, df_factor, T, cfg["model"]["grid_sigma"], cfg["model"]["grid_points"]
+    rw, fair = ((dens, density.build(tv_rn, *grid)) if measure == "real_world"
+                else (density.build(density.to_real_world(tv_rn, vrp), *grid), None))
+    margin_cfg = cfg["margin"]
+    if kind == "stock":
+        margin_cfg = {**margin_cfg, "exposure": margin_cfg.get("exposure_stock", 0.035)}
+    diag["market_open"], diag["impossible"] = momentum.market_open(), 0
     diag["outlook"] = outlook.estimate(rw, df, spot, T, momentum.horizon_sigma(atm_vol, vrp, T),
                                        cfg, level, context, kind)
     rows = []
@@ -181,8 +160,8 @@ def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=Non
     for blk in structures.blocks(cfg, df, forward, atm_vol, T, direction, action,
                                  diag["modelled"],
                                  strike_window=target or (level and (level, level))):
-        m = payoff.screen(blk, dens, lot, cfg["costs"], cfg["margin"], target=target,
-                          level=level)
+        m = payoff.screen(blk, dens, lot, cfg["costs"], margin_cfg, target=target,
+                          level=level, fair=fair)
         keep = (m["margin"] >= scan["min_margin"]) & (m["pop"] >= scan["min_pop"])
         keep &= ~((m["net_cashflow"] > 0)
                   & (m["credit_to_width"] < scan["min_credit_to_width"]))
@@ -213,6 +192,9 @@ def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=Non
                 keep &= m["covers_range"]
         if level is not None:
             keep &= m["pnl_at_level"] > 0
+        if fair is not None:
+            diag["impossible"] += int((keep & m["free_money"]).sum())
+            keep &= ~m["free_money"]
         specs, strike, fill = blk["legs"], blk["strike"], blk["fill"]
         for i in np.flatnonzero(keep):
             row = {k: float(m[k][i]) for k in keys}
@@ -228,7 +210,7 @@ def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=Non
     # The curve, CVaR, break-evens, cost split and greeks are reported, never
     # filtered on, so they are built only for the rows that will be shown.
     for m in rows[: int(scan.get("top_n", 10))]:
-        m.update(payoff.evaluate(m["legs"], dens, lot, cfg["costs"], cfg["margin"],
+        m.update(payoff.evaluate(m["legs"], dens, lot, cfg["costs"], margin_cfg,
                                  target=target, tails=True))
         m["greeks"] = payoff.net_greeks(m["legs"], forward, tv, T, df_factor, lot)
     diag["sort"] = sort
@@ -300,7 +282,8 @@ def main(argv=None):
         T, expiry, context = synthetic.TRUTH["T"], "synthetic", None
     else:
         pending = outlook.POOL.submit(outlook.context, inst)
-        oc, spot, expiry = fetch_chain(cfg, inst, a.expiry)
+        oc, spot, expiry = fetch_chain(inst, a.expiry)
+        inst["lot_size"] = cfg["market"]["lot_size"] = instruments.lot_size(inst, expiry)
         T, context = year_fraction(expiry), pending.result()
 
     rows, forward, atm_vol, diag, dens = run(cfg, a.direction, a.action, oc, spot, T, measure,
@@ -320,12 +303,18 @@ def main(argv=None):
     if target:
         p_in = dens.prob((dens.s >= target[0]) & (dens.s <= target[1]))
         print(f"the chain itself puts {p_in:.1%} probability on NIFTY settling inside that band")
-    print(f"calibration: parity resid {diag['parity_max_resid']:.3f} pts   "
+    print(f"calibration: parity resid {diag['parity_resid']:.3f} pts   "
           f"martingale err {diag['martingale_error_pts']:+.4f} pts   "
           f"smile strikes {diag['iv_strikes']} (+{diag['iv_strikes_dropped_noisy']} dropped noisy)   "
           f"broker-vs-own IV max {diag['iv_vs_broker_max_abs']*100:.2f} vol pts   "
           f"clipped neg mass {diag['negative_mass_clipped']:.2e}   "
           f"mass beyond quoted strikes {diag['mass_outside_quoted_strikes']:.2%}")
+
+    if not (a.synthetic or diag["market_open"]):
+        print("\nTHE MARKET IS CLOSED. These are leftover prices; scan again after 9:15 to trade.")
+    if diag["impossible"]:
+        print(f"{diag['impossible']:,} trades left out: a price in them cannot be right, "
+              "they would make money for free.")
 
     mo = diag["momentum"]
     when = "next session" if mo["next_session"] else "rest of today"
@@ -422,5 +411,5 @@ if __name__ == "__main__":
     # without a reply, because except Exception does not see BaseException.
     try:
         sys.exit(main())
-    except RuntimeError as e:
+    except (RuntimeError, ValueError) as e:
         sys.exit(str(e))

@@ -2,13 +2,10 @@
 
 market:
   instrument: NIFTY         # default; override with --instrument or in the UI
-  # Candidates tried, in order, for the UnderlyingSeg of a STOCK option chain.
-  # Dhan documents IDX_I for indices but not the stock equivalent, so the first
-  # one the API accepts is remembered per symbol rather than guessed here.
-  stock_segments: [NSE_FNO, NSE_EQ]
-  # Fallbacks only. lot_size and strike_step are read from Dhan's instrument
-  # master, and strike_step is then re-derived from the live chain, because a
-  # wrong lot size silently scales every rupee figure in the output.
+  # Fallbacks only, here and in the instruments below. lot_size is read from
+  # Dhan's instrument master for the expiry being scanned, and strike_step is
+  # re-derived from the live chain, because a wrong lot size silently scales
+  # every rupee figure in the output.
   lot_size: 65              # NIFTY, per the master: was 25, then 75, now 65
   strike_step: 50
 
@@ -28,13 +25,12 @@ instruments:
 
 model:
   atm_window: 0.03          # +/- fraction of spot used for the parity regression
-  min_smile_strikes: 8
-  max_iv_uncertainty_rel: 0.02  # the same cut as a fraction of the instrument's
-                              # own ATM vol, so one setting serves NIFTY at 13%
-                              # and a stock at 32%. The looser of the two wins.
-                              # 0.02 x 13.5% = 0.0027, i.e. what NIFTY already had.
-  max_iv_uncertainty: 0.0025  # vol-point precision a quote must pin down to enter
-                              # the smile fit. half-spread / vega > this -> dropped.
+  min_smile_strikes: 6
+  # How well a quote must pin its volatility down to be used: half-spread / vega at
+  # most this, or this fraction of the instrument's own volatility, the looser of the
+  # two. Noisier quotes count for less in the fit, so this need not be strict.
+  max_iv_uncertainty: 0.0075
+  max_iv_uncertainty_rel: 0.06
   grid_sigma: 8.0           # density grid half-width in ATM standard deviations
   grid_points: 4001
   measure: real_world       # real_world | risk_neutral
@@ -87,9 +83,11 @@ costs:
   gst: 0.18                       # on brokerage + exchange + SEBI only
   brokerage_per_order: 20.0
 
+# Margin = premium of the bought legs + this share of the contract value for every
+# short lot + the worst payoff at expiry. A hedge does not reduce the middle part.
 margin:
-  mode: max_loss            # NSE gives hedge benefit, so max loss is close for spreads
-  multiplier: 1.0
+  exposure: 0.02            # index options
+  exposure_stock: 0.035     # single stocks
 
 scan:
   band_sigma: 2.0           # anchor strikes searched, in ATM sigmas from the forward

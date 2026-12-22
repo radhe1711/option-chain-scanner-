@@ -10,7 +10,7 @@ import math
 import pytest
 import yaml
 
-from optionscan import cli, instruments, payoff, structures, synthetic
+from optionscan import app, cli, instruments, payoff, structures, synthetic
 
 CFG = yaml.safe_load(open("config.yaml"))
 T_ = synthetic.TRUTH["T"]
@@ -32,6 +32,41 @@ def opt(exch, instr, sym, lot, expiry, strike):
 
 # --- parsing the master ---------------------------------------------------
 
+def test_each_expiry_keeps_its_own_lot_size(monkeypatch):
+    """December 2026: SENSEX was 20 a lot until year end and 25 from January. Using the
+    last one in the file made every rupee figure 25% too big, and BHEL's half its size."""
+    t = instruments.parse(master([
+        "BSE,I,51,INDEX,0,SENSEX,1,x,,0,,0.05,,ID,,SENSEX",
+        *(opt("BSE", "OPTIDX", "SENSEX", lot, f"{day} 15:30:00", k)
+          for day, lot in (("2026-12-24", 20), ("2026-12-31", 20), ("2027-01-07", 25))
+          for k in (80000, 80100))]))
+    monkeypatch.setattr(instruments, "load", lambda: t)
+    for inst in (t["SENSEX"], instruments.resolve("SENSEX", CFG)):   # listed, and from config
+        lots = [instruments.lot_size(inst, e) for e in (
+            "2026-12-24", "2026-12-31", "2027-01-07", "2027-01-14")]
+        assert lots == [20, 20, 25, 25]
+    monkeypatch.setattr(instruments, "load", dict)                   # no internet
+    assert instruments.lot_size(instruments.resolve("NIFTY", CFG), "2026-12-29") == 65
+
+
+def test_a_scan_uses_the_lot_of_the_expiry_it_was_asked_for(monkeypatch):
+    monkeypatch.setattr(instruments, "load", lambda: {"SENSEX": {"lots": {"2099-12-24": 20,
+                                                                          "2100-01-07": 25}}})
+    monkeypatch.setattr(app.outlook, "context", lambda inst: {})
+    monkeypatch.setattr(app.cli, "year_fraction", lambda e: T_)
+    monkeypatch.setattr(app.cli, "fetch_chain", lambda inst, e: (*synthetic.build(), e))
+    for expiry, lot in (("2099-12-24", 20), ("2100-01-07", 25)):
+        d = app.app.test_client().post("/api/scan", json={
+            "instrument": "SENSEX", "expiry": expiry, "direction": "neutral",
+            "action": "sell"}).get_json()
+        assert d["meta"]["lot_size"] == lot
+        short = next(r for r in d["rows"] if r["name"] == "iron_condor")
+        K = [g["strike"] for g in short["legs"]]
+        credit = -sum(g["qty"] * g["fill"] for g in short["legs"])
+        worst = lot * (max(K[1] - K[0], K[3] - K[2]) - credit)
+        assert -short["max_loss"] == pytest.approx(worst, rel=0.05)      # and charges
+
+
 def test_prefers_nse_over_bse_for_the_same_name():
     """The same symbol has DIFFERENT security ids per exchange and BSE rows come
     first in the real file. Keying by name alone returned BSE's id for every
@@ -47,6 +82,16 @@ def test_prefers_nse_over_bse_for_the_same_name():
     t = instruments.parse(master(rows))
     assert t["RELIANCE"]["exchange"] == "NSE"
     assert t["RELIANCE"]["scrip"] == 2885
+
+
+def test_a_bond_with_the_same_name_is_not_taken_for_the_share():
+    t = instruments.parse(master([
+        "NSE,E,25510,EQUITY,0,MOTHERSON,1,x,,,,5,NA,DEB,D1,SAMVARDHANA MOTHERSON INT",
+        "NSE,E,4204,EQUITY,0,MOTHERSON,1,x,,,,1,NA,ES,EQ,SAMVRDHNA MTHRSN INTL LTD",
+        "NSE,E,25511,EQUITY,0,MOTHERSON,1,x,,,,5,NA,DEB,D2,SAMVARDHANA MOTHERSON INT",
+        opt("NSE", "OPTSTK", "MOTHERSON", 6150, "2027-02-23", 120),
+        opt("NSE", "OPTSTK", "MOTHERSON", 6150, "2027-02-23", 122.5)]))
+    assert t["MOTHERSON"]["scrip"] == 4204
 
 
 def test_bse_only_names_still_resolve():
@@ -66,7 +111,8 @@ def test_lot_size_and_strike_step_come_from_the_master():
              for k in range(25000, 26001, 500)]
     t = instruments.parse(master(rows))
     assert t["NIFTY"] == {"name": "NIFTY", "kind": "index", "exchange": "NSE",
-                          "scrip": 13, "lot_size": 65, "strike_step": 50.0}
+                          "scrip": 13, "lot_size": 65, "strike_step": 50.0,
+                          "lots": {"2027-01-28": 65, "2027-06-24": 65}}
 
 
 def test_rows_without_an_underlying_id_are_dropped():
@@ -83,16 +129,19 @@ def test_config_wins_over_the_master():
     assert inst["scrip"] == 13 and inst["lot_size"] == 65
 
 
-def test_index_gets_the_index_segment_and_stock_gets_a_candidate():
+def test_index_and_stock_each_get_the_segment_dhan_expects():
     assert instruments.resolve("NIFTY", CFG)["segment"] == "IDX_I"
     inst = instruments.resolve("ACME", CFG, table={"ACME": {
         "kind": "stock", "scrip": 1, "lot_size": 10, "strike_step": 5}})
-    assert inst["segment"] == CFG["market"]["stock_segments"][0]
+    assert inst["segment"] == "NSE_FNO"
 
 
 def test_unknown_instrument_says_what_to_do():
-    with pytest.raises(RuntimeError, match="unknown instrument"):
-        instruments.resolve("NOT_A_SYMBOL", CFG, table={})
+    known = {"RELIANCE": {"kind": "stock"}}
+    with pytest.raises(RuntimeError, match="not an index or stock"):
+        instruments.resolve("NOSUCH", CFG, table=known)
+    with pytest.raises(RuntimeError, match="internet connection"):
+        instruments.resolve("RELIANCE", CFG, table={})
 
 
 def test_default_instrument_is_nifty():
@@ -202,12 +251,13 @@ def test_lot_size_scales_every_rupee_figure():
         out[lot] = rows[0]
     a, b = out[65], out[130]
     assert a["name"] == b["name"] and a["legs"] == b["legs"]      # same trade
+    assert b["margin"] == pytest.approx(2 * a["margin"])
     # Not exactly 2x: brokerage is per order, so a bigger lot carries
     # proportionally less of it and the loss is slightly better than double.
-    assert b["margin"] == pytest.approx(2 * a["margin"], rel=0.01)
-    assert b["margin"] < 2 * a["margin"]
+    assert 2 * a["max_loss"] < b["max_loss"] == pytest.approx(2 * a["max_loss"], rel=0.01)
     assert b["ev"] == pytest.approx(2 * a["ev"], rel=0.05)
-    assert b["pop"] == pytest.approx(a["pop"], abs=1e-9)         # a probability does not scale
+    # A probability does not scale; the same per-order brokerage moves the break-even a hair.
+    assert b["pop"] == pytest.approx(a["pop"], abs=2e-3)
 
 
 # --- scale-free calibration ----------------------------------------------
@@ -245,10 +295,11 @@ def test_api_lists_instruments_and_scans_one():
     assert m["instrument"] == "BANKNIFTY" and m["lot_size"] == 30
 
 
-def test_api_refuses_an_unknown_instrument_with_a_usable_message():
+def test_api_refuses_an_unknown_instrument_with_a_usable_message(monkeypatch):
+    monkeypatch.setattr(instruments, "load", lambda: {"ACME": {}})
     from optionscan import app as webapp
     r = webapp.app.test_client().post("/api/scan", json={
         "direction": "neutral", "action": "sell", "synthetic": True,
         "instrument": "NOT_A_SYMBOL"})
     assert r.status_code == 400
-    assert "unknown instrument" in r.get_json()["error"]
+    assert "not an index or stock" in r.get_json()["error"]

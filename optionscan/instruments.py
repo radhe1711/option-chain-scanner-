@@ -11,11 +11,6 @@ The master is ~29 MB of mostly option rows. Parsing it on every run would cost
 seconds, so it is reduced once to the few hundred underlyings that matter and
 that summary is cached. Indices listed in config.yaml work with no download at
 all, so a first run with no network still scans NIFTY.
-
-shortcut: the underlying SEGMENT for stock options is not in the master in a
-form this file can read, so config.market.stock_segments lists the candidates
-and the first one Dhan accepts is cached per symbol. Replace with a single
-value once Dhan documents it.
 """
 import csv
 import datetime as dt
@@ -27,13 +22,14 @@ import urllib.request
 from . import settings
 
 MASTER_URL = "https://images.dhan.co/api-data/api-scrip-master.csv"
-CACHE = settings.USER_DIR / "instruments.json"
+# The number goes up when parse() changes, so a list made by an older version is not reused.
+CACHE = settings.USER_DIR / "instruments-3.json"
 MAX_AGE_DAYS = 7
 
 # Column positions in the master. Named here so a reader can check them against
 # the header row rather than counting commas.
 C_EXCH, C_SEG, C_SECID, C_INSTR = 0, 1, 2, 3
-C_SYMBOL, C_LOT, C_EXPIRY, C_STRIKE = 5, 6, 8, 9
+C_SYMBOL, C_LOT, C_EXPIRY, C_STRIKE, C_SERIES = 5, 6, 8, 9, 14
 
 OPTION_KINDS = {"OPTIDX": "index", "OPTSTK": "stock"}
 
@@ -50,10 +46,12 @@ def _modal_gap(strikes):
 
 
 def parse(text):
-    """Master CSV text -> {symbol: {kind, exchange, lot_size, strike_step}}.
+    """Master CSV text -> {symbol: {kind, exchange, lot_size, lots, strike_step}}.
 
     Only the nearest expiry of each underlying is used for the strike step, so
-    a far-dated series listed on a coarser grid cannot widen it.
+    a far-dated series listed on a coarser grid cannot widen it. `lots` holds the
+    lot size of every expiry: when the exchange revises it, the old expiries keep
+    the old one, and in December 2026 that was SENSEX and 35 stocks.
     """
     # Keyed by (exchange, symbol) throughout. The same name exists on both
     # exchanges with DIFFERENT security ids -- RELIANCE is 2885 on NSE and
@@ -68,15 +66,18 @@ def parse(text):
         # hold a hyphen itself: BAJAJ-AUTO.
         key = (r[C_EXCH], r[C_SYMBOL].rsplit("-", 3)[0] if kind else r[C_SYMBOL])
         if kind:
-            d = rows.setdefault(key, {"kind": kind, "lot_size": None, "_strikes": {}})
+            d = rows.setdefault(key, {"kind": kind, "lots": {}, "_strikes": {}})
             try:
-                d["lot_size"] = int(float(r[C_LOT]))
+                d["lots"][r[C_EXPIRY][:10]] = int(float(r[C_LOT]))
             except ValueError:
                 pass
             d["_strikes"].setdefault(r[C_EXPIRY], []).append(r[C_STRIKE])
         elif r[C_INSTR] in ("INDEX", "EQUITY"):
             # The option chain is asked for by the UNDERLYING's security id.
-            ids.setdefault(key, r[C_SECID])
+            # A company's bonds can carry the same name as its share, and come first:
+            # MOTHERSON. The share is the one in series EQ.
+            if key not in ids or r[C_SERIES] == "EQ":
+                ids[key] = r[C_SECID]
 
     built = {}
     for (exch, sym), d in rows.items():
@@ -84,10 +85,10 @@ def parse(text):
         nearest = min(by_expiry) if by_expiry else None
         step = _modal_gap(by_expiry.get(nearest, []))
         sec = ids.get((exch, sym))
-        if sec is None or d["lot_size"] is None or step is None:
+        if sec is None or not d["lots"] or step is None:
             continue           # not scannable without all three; skip silently
         built[(exch, sym)] = {"name": sym, "kind": d["kind"], "exchange": exch,
-                              "scrip": int(sec), "lot_size": d["lot_size"],
+                              "scrip": int(sec), "lot_size": d["lots"][min(d["lots"])], "lots": d["lots"],
                               "strike_step": step}
 
     # One entry per name, NSE preferred: that is where index and stock F&O
@@ -145,19 +146,31 @@ def resolve(name, cfg, table=None):
         table = load() if table is None else table
         if name not in table:
             raise RuntimeError(
-                f"unknown instrument {name!r}. Indices in config.yaml work offline; "
-                "anything else needs Dhan's instrument master, which could not be "
-                "read. Check the network, or add the instrument under `instruments:`.")
+                f"{name} is not an index or stock with options that this scanner knows. Check "
+                "the symbol: it is the NSE one, such as RELIANCE or M&M" if table else
+                "could not download Dhan's list of stocks; check the internet connection. "
+                "The indices still work without it")
         inst = dict(table[name])
     inst["name"] = name
     inst.setdefault("kind", "index")
     if not inst.get("segment"):
-        inst["segment"] = ("IDX_I" if inst["kind"] == "index"
-                           else (cfg["market"].get("stock_segments") or ["NSE_FNO"])[0])
+        inst["segment"] = "IDX_I" if inst["kind"] == "index" else "NSE_FNO"
     for key in ("lot_size", "strike_step", "scrip"):
         if inst.get(key) in (None, ""):
             raise RuntimeError(f"instrument {name!r} has no {key}")
     return inst
+
+
+def lot_size(inst, expiry):
+    """Lot size for one expiry of an instrument from resolve().
+
+    Dhan's list decides, for the indices in config.yaml too. An expiry listed since
+    the last download takes the lot of the one before it.
+    """
+    lots = inst.get("lots") or load().get(inst["name"], {}).get("lots")
+    if not lots:
+        return inst["lot_size"]
+    return lots[max((e for e in lots if e <= expiry), default=min(lots))]
 
 
 def search(q, cfg, limit=20):
