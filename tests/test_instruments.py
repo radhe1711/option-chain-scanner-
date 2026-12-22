@@ -91,8 +91,11 @@ def test_index_gets_the_index_segment_and_stock_gets_a_candidate():
 
 
 def test_unknown_instrument_says_what_to_do():
-    with pytest.raises(RuntimeError, match="unknown instrument"):
-        instruments.resolve("NOT_A_SYMBOL", CFG, table={})
+    known = {"RELIANCE": {"kind": "stock"}}
+    with pytest.raises(RuntimeError, match="not an index or stock"):
+        instruments.resolve("NOSUCH", CFG, table=known)
+    with pytest.raises(RuntimeError, match="internet connection"):
+        instruments.resolve("RELIANCE", CFG, table={})
 
 
 def test_default_instrument_is_nifty():
@@ -207,7 +210,8 @@ def test_lot_size_scales_every_rupee_figure():
     # proportionally less of it and the loss is slightly better than double.
     assert 2 * a["max_loss"] < b["max_loss"] == pytest.approx(2 * a["max_loss"], rel=0.01)
     assert b["ev"] == pytest.approx(2 * a["ev"], rel=0.05)
-    assert b["pop"] == pytest.approx(a["pop"], abs=1e-9)         # a probability does not scale
+    # A probability does not scale; the same per-order brokerage moves the break-even a hair.
+    assert b["pop"] == pytest.approx(a["pop"], abs=2e-3)
 
 
 # --- scale-free calibration ----------------------------------------------
@@ -251,4 +255,4 @@ def test_api_refuses_an_unknown_instrument_with_a_usable_message():
         "direction": "neutral", "action": "sell", "synthetic": True,
         "instrument": "NOT_A_SYMBOL"})
     assert r.status_code == 400
-    assert "unknown instrument" in r.get_json()["error"]
+    assert "not an index or stock" in r.get_json()["error"]

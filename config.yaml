@@ -28,13 +28,12 @@ instruments:
 
 model:
   atm_window: 0.03          # +/- fraction of spot used for the parity regression
-  min_smile_strikes: 8
-  max_iv_uncertainty_rel: 0.02  # the same cut as a fraction of the instrument's
-                              # own ATM vol, so one setting serves NIFTY at 13%
-                              # and a stock at 32%. The looser of the two wins.
-                              # 0.02 x 13.5% = 0.0027, i.e. what NIFTY already had.
-  max_iv_uncertainty: 0.0025  # vol-point precision a quote must pin down to enter
-                              # the smile fit. half-spread / vega > this -> dropped.
+  min_smile_strikes: 6
+  # How well a quote must pin its volatility down to be used: half-spread / vega at
+  # most this, or this fraction of the instrument's own volatility, the looser of the
+  # two. Noisier quotes count for less in the fit, so this need not be strict.
+  max_iv_uncertainty: 0.0075
+  max_iv_uncertainty_rel: 0.06
   grid_sigma: 8.0           # density grid half-width in ATM standard deviations
   grid_points: 4001
   measure: real_world       # real_world | risk_neutral

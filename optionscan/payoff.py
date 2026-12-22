@@ -106,7 +106,9 @@ def evaluate(legs, dens, lot, cost_cfg, margin_cfg, target=None, tails=True):
     # would overstate both the loss and the margin blocked against it.
     lo, hi = dens.quantile(1e-4), dens.quantile(1.0 - 1e-4)
     win = (dens.s >= lo) & (dens.s <= hi)
-    max_loss = float(pnl[win].min())
+    # The strikes count however unlikely they are: that loss is written into the trade.
+    corners = curve(legs, np.array([lg["strike"] for lg in legs], float), lot, cost_cfg, dens.df)[0]
+    max_loss = float(min(pnl[win].min(), corners.min()))
     max_profit = float(pnl[win].max())
     col = lambda key: np.array([[lg[key] for lg in legs]], float)
     margin = float(margin_required(col("strike"), col("fill"), col("qty")[0],
@@ -260,7 +262,8 @@ def screen(block, dens, lot, cost_cfg, margin_cfg, target=None, level=None, fair
     wlo = int(np.searchsorted(s, dens.quantile(1e-4), "left"))
     whi = int(np.searchsorted(s, dens.quantile(1.0 - 1e-4), "right")) - 1
     Yw = _pnl_at(_extreme_points(p, s, wlo, whi), K, coef, rights, carried)
-    max_loss, max_profit = Yw.min(1), Yw.max(1)
+    max_loss = np.minimum(Yw.min(1), _pnl_at(K, K, coef, rights, carried).min(1))
+    max_profit = Yw.max(1)
     margin = margin_required(K, P, qty, rights, lot, dens.forward, margin_cfg.get("exposure", 0.02))
     span = credit - max_loss
 

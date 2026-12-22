@@ -199,7 +199,7 @@ dialog footer{display:flex;gap:9px;padding:14px 18px;border-top:1px solid var(--
 </div>
 
 <div class="shell">
-<form class="rail" id="rail" onsubmit="return false">
+<form class="rail" id="rail" onsubmit="return false" novalidate>
   <div class="lbl">My view is a</div>
   <div class="seg" id="mode" role="radiogroup" aria-label="View type">
     <button role="radio" aria-checked="true" data-v="direction">Direction</button>
@@ -446,20 +446,27 @@ $('#stkPick').addEventListener('input',()=>{
   },180);
 });
 
-async function expiries(){
+// The list for the asset now on screen. A scan waits for it, and a slow answer for an
+// asset the user has since left is thrown away.
+let listing=Promise.resolve(), asked=0;
+function expiries(){ return listing=loadExpiries(++asked); }
+async function loadExpiries(mine){
   const s=$('#expiry');
   $('#levelName').textContent=instrument()||'the stock';
+  s.innerHTML='<option value="">loading…</option>';
+  if(!instrument()){ s.innerHTML='<option value="">pick a stock first</option>'; return; }
   try{
     const r=await (await fetch('/api/expiries?synthetic='+$('#syn').checked
       +'&instrument='+encodeURIComponent(instrument()))).json();
+    if(mine!==asked) return;
     const month=e=>/^\d{4}-/.test(e||'')&&e.slice(0,7);   // last expiry of a month is the monthly
     s.innerHTML=(r.expiries||[]).map((e,i,a)=>`<option value="${esc(e)}">${esc(e)}${
       month(e)&&month(e)!==month(a[i+1])?' · monthly':''}</option>`).join('')
-      || `<option>${r.error?'unavailable':'none'}</option>`;
+      || `<option value="">${r.error?'unavailable':'none'}</option>`;
     // An expiry list that will not load is nearly always the token, so say so
     // here instead of waiting for the scan to fail.
     if(r.error) showError(r.error); else $('#err').innerHTML='';
-  }catch{ s.innerHTML='<option>unavailable</option>'; }
+  }catch{ if(mine===asked) s.innerHTML='<option value="">unavailable</option>'; }
 }
 $('#syn').onchange=expiries;
 $('#stkPick').addEventListener('change',expiries);
@@ -486,6 +493,9 @@ $('#go').onclick=async()=>{
   DATA=null;
   $('#result').innerHTML='<div class="card"><div class="empty">Reading the chain…</div></div>';
   try{
+    if(!instrument()){ showError('Enter a stock symbol, for example RELIANCE.');
+      $('#result').innerHTML=''; $('#stkPick').focus(); return; }
+    await listing;
     const payload={mode:pick.mode,measure:pick.meas,fills:pick.fills,sort:pick.sort,
       instrument:instrument(),expiry:$('#expiry').value,vrp:+$('#vrp').value,
       min_pop:+$('#minpop').value,top_n:+$('#top').value,synthetic:$('#syn').checked};

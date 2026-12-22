@@ -27,7 +27,8 @@ import urllib.request
 from . import settings
 
 MASTER_URL = "https://images.dhan.co/api-data/api-scrip-master.csv"
-CACHE = settings.USER_DIR / "instruments.json"
+# The number goes up when parse() changes, so a list made by an older version is not reused.
+CACHE = settings.USER_DIR / "instruments-2.json"
 MAX_AGE_DAYS = 7
 
 # Column positions in the master. Named here so a reader can check them against
@@ -145,9 +146,10 @@ def resolve(name, cfg, table=None):
         table = load() if table is None else table
         if name not in table:
             raise RuntimeError(
-                f"unknown instrument {name!r}. Indices in config.yaml work offline; "
-                "anything else needs Dhan's instrument master, which could not be "
-                "read. Check the network, or add the instrument under `instruments:`.")
+                f"{name} is not an index or stock with options that this scanner knows. Check "
+                "the symbol: it is the NSE one, such as RELIANCE or M&M" if table else
+                "could not download Dhan's list of stocks; check the internet connection. "
+                "The indices still work without it")
         inst = dict(table[name])
     inst["name"] = name
     inst.setdefault("kind", "index")

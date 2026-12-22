@@ -139,7 +139,7 @@ Three things had to stop being NIFTY-shaped for a stock to scan at all:
 |---|---|---|
 | `widths: [100, 200, 300, 500]` | `width_sigmas: [0.1 … 1.0]` | 100 points is two strikes on NIFTY and ten on a 300-rupee stock. Widths are now multiples of the one-sigma move, snapped to the grid, so one setting fits every underlying and widens with volatility. On NIFTY at 13.5% these come out as 100/200/300/500/750/950 — the old ladder, extended. |
 | `atm_window: 0.03` fixed | widened until the fit has strikes | 3% of NIFTY is fifteen strikes; 3% of a 320-rupee stock on a 5-rupee grid is two, and the parity regression died with "chain too thin to calibrate". Parity holds exactly at every strike, so widening costs no accuracy. |
-| `max_iv_uncertainty: 0.0025` | plus `max_iv_uncertainty_rel: 0.02` | 0.25 vol points absolute is a fair bar at NIFTY's 13% vol and an impossible one for a stock at 32%, where the same quote quality pins vol less tightly in absolute terms. The looser of the two wins, and 0.02 x 13.5% reproduces what NIFTY already had. |
+| `max_iv_uncertainty: 0.0025` | `0.0075`, or `0.06` of the instrument's own volatility | A fixed cut that suits NIFTY at 13% is impossible for a stock at 32%. Noisy quotes now count for less in the fit instead of being thrown away, so the cut can be loose: 31 more assets get an answer, at the same accuracy. |
 
 The search also got wider: **105,628 distinct candidates on NIFTY, up from
 52,389**, including two new shapes (broken-wing put and call butterflies).
@@ -339,7 +339,7 @@ parameter reads "no data" and the scan carries on.
 |---|---|---|
 | Forward and discount | Regress `C - P` on strike across near-ATM strikes. Slope gives the discount factor, intercept gives the forward. | No risk-free rate is ever assumed. Both come out of the chain. |
 | Implied vols | Invert Black-76 on the out-of-the-money side. Drop any strike whose bid-ask cannot pin the vol to within `max_iv_uncertainty`. | Vega collapses in the wings, so a cheap option's spread can be worth several vol points. Those quotes carry no information. |
-| Smile | Monotone cubic fit of total variance against log-moneyness, continued linearly into the wings. | Total variance is what the pricing formula consumes. Linear wings keep the call curve smooth; a flat clamp puts a kink in it and the kink makes the density go negative. |
+| Smile | A curve of total variance against log-moneyness, as smooth as the quotes' own uncertainty allows and smooth enough that no strike gets a negative probability, continued linearly into the wings. | The odds are this curve's second derivative, so drawing it through every quote turns half a tick of noise into a spike of probability. On simulated chains that misplaced 17% of the distribution, 46% at worst; this misplaces 1%, 4% at worst. |
 | Distribution | Breeden-Litzenberger: `q(K) = (1/DF) d2C/dK2`. | The chain already contains the market's full distribution. Delta is not a probability. |
 | Real world | Shrink vol by the variance risk premium, keep the skew shape, leave the forward alone. | No equity drift is credited, so long-delta trades get no free flattery. |
 | Structures | Config-driven leg templates, strikes enumerated from the live chain. | Adding a structure is a `config.yaml` edit, not a code change. |

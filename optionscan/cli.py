@@ -51,7 +51,7 @@ def fetch_chain(cfg, inst, expiry=None):
 
 def calibrate(cfg, oc, spot, T):
     df = chain.normalise(oc, spot)
-    forward, df_factor, parity = chain.forward_and_discount(df, cfg["model"]["atm_window"])
+    forward, df_factor, parity = chain.forward_and_discount(df, cfg["model"]["atm_window"], T)
     ivs, iv_diag = chain.strike_ivs(df, forward, df_factor, T,
                                    cfg["model"]["max_iv_uncertainty"],
                                    cfg["model"].get("max_iv_uncertainty_rel"))
