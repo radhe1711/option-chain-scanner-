@@ -83,11 +83,11 @@ def test_config_wins_over_the_master():
     assert inst["scrip"] == 13 and inst["lot_size"] == 65
 
 
-def test_index_gets_the_index_segment_and_stock_gets_a_candidate():
+def test_index_and_stock_each_get_the_segment_dhan_expects():
     assert instruments.resolve("NIFTY", CFG)["segment"] == "IDX_I"
     inst = instruments.resolve("ACME", CFG, table={"ACME": {
         "kind": "stock", "scrip": 1, "lot_size": 10, "strike_step": 5}})
-    assert inst["segment"] == CFG["market"]["stock_segments"][0]
+    assert inst["segment"] == "NSE_FNO"
 
 
 def test_unknown_instrument_says_what_to_do():

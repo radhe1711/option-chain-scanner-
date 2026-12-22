@@ -168,12 +168,10 @@ curve for the handful of rows that get shown, and
 `test_screen_matches_evaluate_on_every_template` holds the two to each other;
 the printed ranking is unchanged, line for line.
 
-One honest caveat on speed, because the ask was "as fast as an HFT": this is not
-and cannot be a latency-sensitive program. Dhan allows one option-chain request
-every 3.05 seconds, so **the mandatory wait before a scan is 10,000 times the
-scan itself**. The scanner also places no orders and holds to expiry. Making the
-maths 40x faster is worth having -- the UI answers while you are still looking at
-it -- but there is no microsecond to win downstream of a 3-second API gate.
+What is left is the wait for Dhan, about half a second. An earlier version waited 3
+seconds before every request, on the belief that Dhan allows one at a time. The limit
+is one every 3 seconds for the *same* asset and expiry, checked against the live API,
+so only a repeat of the same scan waits now.
 
 ---
 
@@ -509,17 +507,18 @@ rather than crashing anything, and both of which have regression tests:
 
 - Hold-to-expiry only. No early exit, no gamma-scalping, no adjustment logic.
 - Margin is estimated as the bought legs' premium, plus 2% of contract value for
-  every short lot (3.5% on stocks), plus the worst payoff. That came within 0.1% of
-  Dhan's figure on the one trade it was checked against. Expiry-day extras are not
-  included, so check the number in Dhan before sizing.
+  every short lot (3.5% on stocks), plus the worst payoff. Against Dhan's own
+  calculator on NIFTY, BANKNIFTY and RELIANCE, spreads, condors and butterflies came
+  within about 2%. Backspreads read 16-31% too high. Two extras are left out: the
+  expiry-day margin on indices, and the delivery margin on stock options that are in
+  the money near expiry (15% on the one case seen). Check the number in Dhan before sizing.
 - Prices are only as good as the chain. A trade that would make money for free under
   the chain's own odds contains a price that is stale, and is dropped and counted. The
   page also says when the market is closed or when prices disagree with each other. It
   knows weekends but not exchange holidays.
 - `market.lot_size` is a config value. Verify it against the Dhan instrument
   master before going live; it has changed before.
-- One expiry per run. The chain endpoint allows one request per 3 seconds and
-  the client throttles to it.
+- One expiry per run.
 - The scanner ranks. It does not place orders, size positions, or manage them.
 - The web UI is single-user and has no login. Keep it on localhost.
 - The largest-move table assumes the local clock is IST, which is the same

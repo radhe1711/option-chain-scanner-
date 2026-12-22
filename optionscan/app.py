@@ -288,9 +288,9 @@ def scan():
                 oc, spot = synthetic.build()
                 T, expiry, context = synthetic.TRUTH["T"], "synthetic", None
             else:
-                # News and flows load while Dhan's own rate limit is being waited out.
+                # News and flows load while Dhan answers.
                 pending = outlook.POOL.submit(outlook.context, inst)
-                oc, spot, expiry = cli.fetch_chain(cfg, inst, body.get("expiry"))
+                oc, spot, expiry = cli.fetch_chain(inst, body.get("expiry"))
                 T, context = cli.year_fraction(expiry), pending.result()
             rows, forward, atm_vol, diag, dens = cli.run(
                 cfg, body.get("direction"), body.get("action"), oc, spot, T,

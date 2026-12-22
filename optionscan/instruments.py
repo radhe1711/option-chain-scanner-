@@ -11,11 +11,6 @@ The master is ~29 MB of mostly option rows. Parsing it on every run would cost
 seconds, so it is reduced once to the few hundred underlyings that matter and
 that summary is cached. Indices listed in config.yaml work with no download at
 all, so a first run with no network still scans NIFTY.
-
-shortcut: the underlying SEGMENT for stock options is not in the master in a
-form this file can read, so config.market.stock_segments lists the candidates
-and the first one Dhan accepts is cached per symbol. Replace with a single
-value once Dhan documents it.
 """
 import csv
 import datetime as dt
@@ -154,8 +149,7 @@ def resolve(name, cfg, table=None):
     inst["name"] = name
     inst.setdefault("kind", "index")
     if not inst.get("segment"):
-        inst["segment"] = ("IDX_I" if inst["kind"] == "index"
-                           else (cfg["market"].get("stock_segments") or ["NSE_FNO"])[0])
+        inst["segment"] = "IDX_I" if inst["kind"] == "index" else "NSE_FNO"
     for key in ("lot_size", "strike_step", "scrip"):
         if inst.get(key) in (None, ""):
             raise RuntimeError(f"instrument {name!r} has no {key}")

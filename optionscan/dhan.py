@@ -1,9 +1,11 @@
 """DhanHQ v2 option chain client.
 
-The chain endpoint is capped at one unique request every 3 seconds, so the
-throttle is not optional; exceeding it gets the client id blocked.
+Dhan allows one request every 3 seconds for the SAME asset and expiry; different
+ones can go together. Repeating one sooner is refused, and too often gets the client
+id blocked, so a repeat waits its turn here.
 """
 import os
+import threading
 import time
 
 import requests
@@ -12,20 +14,23 @@ from . import auth
 from .auth import access_token
 
 BASE = "https://api.dhan.co/v2"
-_MIN_GAP = 3.05
-_last = [0.0]
+_MIN_GAP = 3.2
+_free_at = {}                   # request -> when Dhan will take it again
+_turn = threading.Lock()
 
 
 def _post(path, token, client_id, payload, timeout=15):
-    wait = _MIN_GAP - (time.time() - _last[0])
-    if wait > 0:
-        time.sleep(wait)
+    key = path, *payload.values()
+    with _turn:
+        start = max(time.time(), _free_at.get(key, 0.0))
+        _free_at[key] = start + _MIN_GAP
+    time.sleep(max(0.0, start - time.time()))
     r = requests.post(f"{BASE}{path}", json=payload, timeout=timeout, headers={
         "access-token": token, "client-id": client_id,
         "Accept": "application/json", "Content-Type": "application/json"})
-    _last[0] = time.time()
     if r.status_code == 429:
-        raise RuntimeError("Dhan rate limit hit: option chain allows 1 request per 3 seconds")
+        raise RuntimeError("Dhan is refusing requests because they came too fast. Wait a few "
+                           "seconds and scan again")
     if r.status_code in (401, 403):
         # Several causes share this status, so Dhan's own reply is always shown.
         # A missing Data API subscription is not the token's fault: keep it.

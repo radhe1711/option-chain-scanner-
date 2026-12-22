@@ -75,8 +75,8 @@ def margin_required(K, P, qty, rights, lot, spot, exposure):
     The premium of the bought legs, which is paid up front and not offset by what
     the sold legs bring in; the exposure margin on every short lot, which a hedge
     does not reduce; and the worst the legs can pay at expiry, which is what SPAN
-    comes to for a defined-risk position. Checked against Dhan's own figure for a
-    three-leg put butterfly: Rs 2,29,166 against Rs 2,29,400.
+    comes to for a defined-risk position. Within about 2% of Dhan's calculator for
+    spreads, condors and butterflies; 16-31% too high for backspreads.
 
     shortcut: SPAN is taken as the full worst payoff and expiry-day extras are left
     out; ask Dhan's margincalculator/multi if an exact figure is ever needed.

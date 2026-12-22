@@ -196,3 +196,24 @@ def test_the_page_never_puts_a_css_variable_in_an_svg_attribute():
     from optionscan import app as webapp
     page = webapp.UI.read_text(encoding="utf-8")
     assert not re.findall(r'(?:stroke|fill|font-family|opacity)="var\(', page)
+
+
+def test_only_a_repeat_of_the_same_request_waits(monkeypatch):
+    """Dhan's limit is per asset and expiry. Waiting before every request made each
+    scan six seconds slower than it had to be."""
+    import time
+    sent = []
+
+    class Ok:
+        status_code = 200
+        raise_for_status = staticmethod(lambda: None)
+        json = staticmethod(lambda: {"data": []})
+
+    monkeypatch.setattr(dhan.requests, "post", lambda *a, **k: sent.append(time.time()) or Ok())
+    monkeypatch.setattr(dhan, "_MIN_GAP", 0.4)
+    monkeypatch.setattr(dhan, "_free_at", {})
+    start = time.time()
+    for expiry in ("2026-12-29", "2027-01-25", "2026-12-29"):
+        dhan._post("/optionchain", "t", "1", {"UnderlyingScrip": 13, "Expiry": expiry})
+    assert sent[1] - start < 0.2
+    assert sent[2] - sent[0] >= 0.39

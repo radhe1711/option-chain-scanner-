@@ -2,10 +2,6 @@
 
 market:
   instrument: NIFTY         # default; override with --instrument or in the UI
-  # Candidates tried, in order, for the UnderlyingSeg of a STOCK option chain.
-  # Dhan documents IDX_I for indices but not the stock equivalent, so the first
-  # one the API accepts is remembered per symbol rather than guessed here.
-  stock_segments: [NSE_FNO, NSE_EQ]
   # Fallbacks only. lot_size and strike_step are read from Dhan's instrument
   # master, and strike_step is then re-derived from the live chain, because a
   # wrong lot size silently scales every rupee figure in the output.

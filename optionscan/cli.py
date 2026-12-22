@@ -17,36 +17,10 @@ def year_fraction(expiry, now=None):
     return max((exp - now).total_seconds() / (365.0 * 24 * 3600), 1.0 / (365 * 24))
 
 
-_SEGMENT = {}            # symbol -> the segment Dhan accepted, for this process
-
-
-def fetch_chain(cfg, inst, expiry=None):
-    """(oc, spot, expiry) for one instrument, settling a stock's segment once.
-
-    Dhan documents UnderlyingSeg=IDX_I for indices but not the stock
-    equivalent, so market.stock_segments lists the candidates and the first
-    that returns an expiry list is remembered. The memo is per process: a
-    one-shot CLI run pays one extra call, the long-running UI pays it once.
-    """
-    tried = []
-    for seg in ([_SEGMENT[inst["name"]]] if inst["name"] in _SEGMENT else
-                ([inst["segment"]] if inst["kind"] == "index"
-                 else list(dict.fromkeys([inst["segment"]]
-                           + list(cfg["market"].get("stock_segments") or []))))):
-        try:
-            exps = dhan.expiry_list(inst["scrip"], seg)
-        except Exception as e:
-            tried.append(f"{seg}: {type(e).__name__}: {e}")
-            continue
-        _SEGMENT[inst["name"]] = seg
-        exp = expiry or exps[0]
-        oc, spot = dhan.option_chain(inst["scrip"], seg, exp)
-        return oc, spot, exp
-    raise RuntimeError(
-        f"could not read an option chain for {inst['name']} (scrip {inst['scrip']}). "
-        "Tried these underlying segments:\n  " + "\n  ".join(tried)
-        + "\nIf one of them is right for stocks, put it first in "
-          "market.stock_segments in config.yaml.")
+def fetch_chain(inst, expiry=None):
+    """(oc, spot, expiry) for one instrument; the nearest expiry unless one is given."""
+    expiry = expiry or dhan.expiry_list(inst["scrip"], inst["segment"])[0]
+    return *dhan.option_chain(inst["scrip"], inst["segment"], expiry), expiry
 
 
 def calibrate(cfg, oc, spot, T):
@@ -307,7 +281,7 @@ def main(argv=None):
         T, expiry, context = synthetic.TRUTH["T"], "synthetic", None
     else:
         pending = outlook.POOL.submit(outlook.context, inst)
-        oc, spot, expiry = fetch_chain(cfg, inst, a.expiry)
+        oc, spot, expiry = fetch_chain(inst, a.expiry)
         T, context = year_fraction(expiry), pending.result()
 
     rows, forward, atm_vol, diag, dens = run(cfg, a.direction, a.action, oc, spot, T, measure,
