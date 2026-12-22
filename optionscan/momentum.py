@@ -23,10 +23,10 @@ The mean maximum being only 0.798 sigma is the part that catches people out: a
 excursion inside the period is smaller than it, while the 95th percentile of
 that excursion is nearly 2 sigma. Those are three different questions.
 
-No VIX input anywhere. VIX is a constant-maturity variance swap rate built out
-of NIFTY option prices, so the chain the scanner already holds is the same
-information at the actual expiry, one step closer to the source and with no
-extra API call. The implied-to-realised haircut is the same `model.vrp` the
+No VIX input here; the page shows India VIX and the range it implies beside this,
+for reference. VIX is a constant-maturity variance swap rate built out of NIFTY
+option prices, so the chain the scanner already holds is the same information at
+the actual expiry, one step closer to the source. The implied-to-realised haircut is the same `model.vrp` the
 density uses, so there is one volatility premium in this program, not two.
 
 shortcut: range PERCENTILES are not reported, only the mean range. The CDF of
@@ -45,14 +45,36 @@ MEAN_MAX = np.sqrt(2.0 / np.pi)  # E[max] / sigma
 MEAN_RANGE = np.sqrt(8.0 / np.pi)
 
 
+# Weekdays NSE's F&O market is closed: circulars NSE/FAOP/71777 and NSE/FAOP/78112.
+# shortcut: ends with 2027; add 2028 when NSE publishes it in December 2027.
+HOLIDAYS = {
+    "2026-12-25": "Christmas", "2027-01-26": "Republic Day", "2027-03-10": "Id-ul-Fitr",
+    "2027-03-22": "Holi", "2027-03-26": "Good Friday", "2027-04-14": "Ambedkar Jayanti",
+    "2027-04-15": "Ram Navami", "2027-04-19": "Mahavir Jayanti", "2027-05-17": "Bakri Id",
+    "2027-06-16": "Muharram", "2027-10-29": "Diwali",
+}
+
+
+def trading_day(day):
+    """Whether NSE trades on this date.
+
+    shortcut: a special session (Muhurat, a budget Saturday) counts as closed; add
+    its hours if anyone trades options in it.
+    """
+    return day.weekday() < 5 and day.isoformat() not in HOLIDAYS
+
+
 def minutes_left(now=None, session_minutes=SESSION_MINUTES):
     """Minutes of today's session still to come.
 
     The local clock is taken to be IST, which is the assumption cli.year_fraction
     already makes when it puts expiry settlement at 15:30 without a timezone.
-    Before the open the whole session is ahead; after the close, nothing is.
+    Before the open the whole session is ahead; after the close, or on a day
+    without trading, nothing is.
     """
     now = now or dt.datetime.now()
+    if not trading_day(now.date()):
+        return 0.0
     close = now.replace(hour=15, minute=30, second=0, microsecond=0)
     if now <= now.replace(hour=9, minute=15, second=0, microsecond=0):
         return float(session_minutes)
@@ -60,12 +82,9 @@ def minutes_left(now=None, session_minutes=SESSION_MINUTES):
 
 
 def market_open(now=None):
-    """Whether NSE is trading now, by the local clock, taken to be IST.
-
-    shortcut: knows weekends, not exchange holidays; add NSE's list if it matters.
-    """
+    """Whether NSE is trading now, by the local clock, taken to be IST."""
     now = now or dt.datetime.now()
-    return now.weekday() < 5 and dt.time(9, 15) <= now.time() <= dt.time(15, 30)
+    return trading_day(now.date()) and dt.time(9, 15) <= now.time() <= dt.time(15, 30)
 
 
 def session_sigma(atm_vol, vrp, gap_share, mins_left, session_minutes=SESSION_MINUTES,

@@ -69,21 +69,50 @@ def net_greeks(legs, forward, total_var, T, df_factor, lot):
     return agg
 
 
-def margin_required(K, P, qty, rights, lot, spot, exposure):
+def span_values(strikes, forward, spot, total_var, T, df, atm_vol, cfg):
+    """Every option's value in NSE's 16 SPAN scenarios, a row per strike.
+
+    One day ahead, with the price moved by thirds of the scan range and volatility
+    up or down at each, plus twice the range with 35% of the change counted. NSE sets
+    the ranges: 6 daily sigmas x sqrt(2) and a quarter of volatility, or its minimum
+    if that is more.
+    """
+    iv = np.sqrt(total_var(np.log(strikes / forward)) / T)[:, None]
+    K = strikes[:, None]
+    move = spot * max(cfg.get("price_scan", 0.093), 6 * np.sqrt(2) * atm_vol / np.sqrt(252))
+    shift = max(cfg.get("vol_scan", 0.04), atm_vol / 4)
+    F = forward + move * np.r_[np.repeat(np.arange(-3, 4) / 3, 2), -2, 2]
+    vol = np.maximum(iv + shift * np.r_[np.tile([-1, 1], 7), 0, 0], 0.01)
+    out = {"strikes": strikes}
+    for right in ("CE", "PE"):
+        v = bs.price(F, K, vol, max(T - 1 / 365, 1e-6), df, right)
+        v[:, -2:] = 0.35 * v[:, -2:] + 0.65 * bs.price(forward, K, iv, T, df, right)
+        out[right] = v
+    return out
+
+
+def margin_required(K, P, qty, rights, lot, spot, exposure, span=None):
     """What the broker blocks per candidate, in the three parts NSE charges.
 
     The premium of the bought legs, which is paid up front and not offset by what
     the sold legs bring in; the exposure margin on every short lot, which a hedge
-    does not reduce; and the worst the legs can pay at expiry, which is what SPAN
-    comes to for a defined-risk position. Within about 2% of Dhan's calculator for
-    spreads, condors and butterflies; 16-31% too high for backspreads.
+    does not reduce; and SPAN, the least the legs are worth in any scenario of `span`
+    (from span_values). Without `span` it is the least they can pay at expiry: the
+    same for spreads, condors and butterflies, far too much for backspreads, whose
+    worst case needs the price to sit on one strike on the last day.
 
-    shortcut: SPAN is taken as the full worst payoff, and the delivery margin on a
-    stock's in-the-money bought legs in its last four trading days is left out (2% of
-    contract value on the first of them); ask Dhan's margincalculator/multi if an
-    exact figure is ever needed.
+    On 88 trades Dhan priced on 22 Dec 2026 the typical miss was 0.4% on those and
+    2.6% on backspreads (worst 23%, on a 260-rupee stock; it was 33% on average before).
+
+    shortcut: the delivery margin on a stock's in-the-money bought legs in its last
+    four trading days is left out (2% of contract value on the first of them); ask
+    Dhan's margincalculator/multi if an exact figure is ever needed.
     """
-    worst = _pnl_at(K, K, lot * qty, rights, np.zeros(len(K))).min(1)
+    if span is None:
+        worst = _pnl_at(K, K, lot * qty, rights, np.zeros(len(K))).min(1)
+    else:
+        worst = lot * sum(q * span[right][np.searchsorted(span["strikes"], K[:, j])]
+                          for j, (q, right) in enumerate(zip(qty, rights))).min(1)
     return (lot * (P * np.maximum(qty, 0)).sum(1)
             + exposure * spot * lot * np.maximum(-qty, 0).sum()
             - np.minimum(worst, 0.0))
@@ -115,7 +144,7 @@ def evaluate(legs, dens, lot, cost_cfg, margin_cfg, target=None, tails=True):
     col = lambda key: np.array([[lg[key] for lg in legs]], float)
     margin = float(margin_required(col("strike"), col("fill"), col("qty")[0],
                                    [lg["right"] for lg in legs], lot, dens.forward,
-                                   margin_cfg.get("exposure", 0.02))[0])
+                                   margin_cfg.get("exposure", 0.02), margin_cfg.get("span"))[0])
 
     # CVaR and the breakeven points are reported, never filtered on, so they
     # are skipped while ranking and filled in afterwards for the handful of
@@ -266,7 +295,8 @@ def screen(block, dens, lot, cost_cfg, margin_cfg, target=None, level=None, fair
     Yw = _pnl_at(_extreme_points(p, s, wlo, whi), K, coef, rights, carried)
     max_loss = np.minimum(Yw.min(1), _pnl_at(K, K, coef, rights, carried).min(1))
     max_profit = Yw.max(1)
-    margin = margin_required(K, P, qty, rights, lot, dens.forward, margin_cfg.get("exposure", 0.02))
+    margin = margin_required(K, P, qty, rights, lot, dens.forward,
+                             margin_cfg.get("exposure", 0.02), margin_cfg.get("span"))
     span = credit - max_loss
 
     with np.errstate(divide="ignore", invalid="ignore"):

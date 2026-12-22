@@ -123,6 +123,11 @@ def test_minutes_left(hhmm, want):
     assert momentum.minutes_left(now) == pytest.approx(want)
 
 
+def test_no_minutes_are_left_on_a_day_without_trading():
+    for day in ((2026, 12, 25), (2026, 12, 26)):           # Christmas, a Saturday
+        assert momentum.minutes_left(dt.datetime(*day, 11, 0)) == 0
+
+
 def test_a_scan_after_the_close_rolls_to_the_next_session(monkeypatch):
     """Zero minutes left is honest but a table of zeros reads as a broken scan."""
     monkeypatch.setattr(momentum, "minutes_left", lambda *a, **k: 0.0)

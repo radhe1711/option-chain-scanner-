@@ -146,8 +146,12 @@ def run(cfg, direction, action, oc, spot, T, measure, vrp, target=None, sort=Non
                 else (density.build(density.to_real_world(tv_rn, vrp), *grid), None))
     margin_cfg = cfg["margin"]
     if kind == "stock":
-        margin_cfg = {**margin_cfg, "exposure": margin_cfg.get("exposure_stock", 0.035)}
+        margin_cfg = {k: margin_cfg.get(f"{k}_stock", least) for k, least in (
+            ("exposure", 0.035), ("price_scan", 0.142), ("vol_scan", 0.10))}
+    margin_cfg = {**margin_cfg, "span": payoff.span_values(
+        np.sort(df.strike.to_numpy(float)), forward, spot, tv_rn, T, df_factor, atm_vol, margin_cfg)}
     diag["market_open"], diag["impossible"] = momentum.market_open(), 0
+    diag["holiday"] = momentum.HOLIDAYS.get(dt.date.today().isoformat())
     diag["outlook"] = outlook.estimate(rw, df, spot, T, momentum.horizon_sigma(atm_vol, vrp, T),
                                        cfg, level, context, kind)
     rows = []
@@ -311,7 +315,8 @@ def main(argv=None):
           f"mass beyond quoted strikes {diag['mass_outside_quoted_strikes']:.2%}")
 
     if not (a.synthetic or diag["market_open"]):
-        print("\nTHE MARKET IS CLOSED. These are leftover prices; scan again after 9:15 to trade.")
+        print(f"\nTHE MARKET IS CLOSED{' FOR ' + diag['holiday'].upper() if diag['holiday'] else ''}. "
+              "These are leftover prices; scan again after 9:15 on a trading day.")
     if diag["impossible"]:
         print(f"{diag['impossible']:,} trades left out: a price in them cannot be right, "
               "they would make money for free.")

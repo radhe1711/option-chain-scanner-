@@ -257,3 +257,103 @@ def test_failures_name_the_cause(wire, monkeypatch):
     monkeypatch.setattr(dhan.requests, "post", offline)
     with pytest.raises(RuntimeError, match="internet connection"):
         ask("dec")
+
+
+# --- a new token every 24 hours --------------------------------------------
+
+def jwt(hours, tag="a"):
+    import base64
+    import json
+    import time
+    body = json.dumps({"iss": "dhan", "exp": int(time.time() + hours * 3600), "tag": tag}).encode()
+    return "eyJhbGciOiJIUzUxMiJ9." + base64.urlsafe_b64encode(body).decode().rstrip("=") + ".c2ln"
+
+
+@pytest.fixture
+def dhan_login(client, monkeypatch):
+    """Dhan's two token calls, answering from a list; the log says which were made."""
+    log, replies = [], []
+
+    def call(kind):
+        def reply(url, **kw):
+            log.append(kind)
+            r = replies.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return Reply(*r) if kind == "renew" else type("R", (Reply,), {
+                "json": lambda self: {"accessToken": self.data} if self.data else {"message": self.text}})(*r)
+        return reply
+    monkeypatch.setattr(auth.requests, "get", call("renew"))
+    monkeypatch.setattr(auth.requests, "post", call("login"))
+    monkeypatch.setenv("DHAN_CLIENT_ID", "1000000001")
+    return log, replies
+
+
+def with_pin(monkeypatch):
+    monkeypatch.setenv("DHAN_PIN", "123456")
+    monkeypatch.setenv("DHAN_TOTP_SECRET", SECRET)
+
+
+def test_a_pasted_token_is_renewed_before_it_runs_out(dhan_login, monkeypatch):
+    log, replies = dhan_login
+    fresh, new = jwt(20), jwt(24, "new")
+    monkeypatch.setenv("DHAN_ACCESS_TOKEN", fresh)
+    assert auth.access_token() == fresh and log == []       # 20 hours left: leave it be
+    monkeypatch.setenv("DHAN_ACCESS_TOKEN", jwt(0.2))
+    replies.append((200, '{"token":"%s","expiryTime":"x"}' % new))
+    assert auth.access_token() == new
+    assert auth.access_token() == new and log == ["renew"]
+    assert 23 * 3600 < auth.held()[1] <= 24 * 3600
+
+
+def test_a_failed_renewal_keeps_the_token_that_still_works(dhan_login, monkeypatch):
+    log, replies = dhan_login
+    old = jwt(0.2)
+    monkeypatch.setenv("DHAN_ACCESS_TOKEN", old)
+    replies.append((400, "no"))
+    assert [auth.access_token() for _ in range(5)] == [old] * 5
+    assert log == ["renew"], "asked again on every price refresh"
+
+
+def test_the_pin_brings_a_new_token_after_the_old_one_has_died(dhan_login, monkeypatch):
+    log, replies = dhan_login
+    with_pin(monkeypatch)
+    monkeypatch.setenv("DHAN_ACCESS_TOKEN", jwt(-3))
+    new = jwt(24, "new")
+    replies.append((200, "", new))
+    assert auth.access_token() == new and auth.access_token() == new and log == ["login"]
+
+
+def test_a_wrong_pin_is_never_sent_more_than_twice(dhan_login, monkeypatch):
+    """The page asks every 5 seconds, and Dhan locks an account after a few wrong PINs."""
+    log, replies = dhan_login
+    with_pin(monkeypatch)
+    replies += [(200, "Invalid Pin")] * 9
+    clock = [1e9]
+    monkeypatch.setattr(auth.time, "time", lambda: clock[0])
+    for _ in range(500):
+        with pytest.raises(RuntimeError, match="Invalid Pin"):
+            auth.access_token()
+        clock[0] += 5
+    assert log == ["login"] * 2
+    auth.forget()                                           # the user typed it again
+    with pytest.raises(RuntimeError):
+        auth.access_token()
+    assert len(log) == 3
+
+
+def test_a_network_failure_never_shows_the_pin(dhan_login, monkeypatch):
+    log, replies = dhan_login
+    with_pin(monkeypatch)
+    replies.append(auth.requests.ConnectionError("Max retries: /app/generateAccessToken?pin=123456"))
+    with pytest.raises(RuntimeError) as e:
+        auth.access_token()
+    assert "123456" not in str(e.value) and "could not reach Dhan" in str(e.value)
+
+
+def test_a_late_refusal_of_the_old_token_does_not_drop_the_new_one(client, monkeypatch):
+    monkeypatch.setenv("DHAN_ACCESS_TOKEN", "new")
+    auth.invalidate("old")
+    assert os.environ["DHAN_ACCESS_TOKEN"] == "new"
+    auth.invalidate("new")
+    assert "DHAN_ACCESS_TOKEN" not in os.environ
